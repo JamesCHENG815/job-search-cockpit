@@ -1,0 +1,11 @@
+[project]
+name = "job-agent"
+version = "0.1.0"
+description = "求职 Agent：投递追踪、项目文件夹生成简历、AI 模拟面试"
+requires-python = ">=3.10"
+dependencies = [
+    "streamlit>=1.50",
+    "pandas>=2.0",
+    "openai>=1.40",
+    "python-dotenv>=1.0",
+]
