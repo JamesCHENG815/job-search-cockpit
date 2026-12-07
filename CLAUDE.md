@@ -83,5 +83,4 @@ data/                 数据库（不进 git）
 ## 当前状态 / 注意
 
 - GitHub：https://github.com/JamesCHENG815/brillant_future_startfrom_job （main 分支）
-- 本地 git 之前合并到一半，网络能连上 GitHub 后先同步：`git merge --abort`、`git fetch origin`、`git reset --hard origin/main`。
 - 国内网络直连 GitHub 不稳定，push 前可能要给 git 配代理（`git config --global http.proxy http://127.0.0.1:<端口>`）。
