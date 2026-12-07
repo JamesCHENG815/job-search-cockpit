@@ -1,20 +1,21 @@
-"""投递记录存储（SQLite，数据文件在 data/jobs.db）"""
+"""投递记录存储（SQLite，数据文件在 data/jobs.db；测试时可用环境变量 JOB_AGENT_DB 指向别的文件）"""
 from __future__ import annotations
 
+import os
 import sqlite3
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = ROOT / "data"
-DB_PATH = DATA_DIR / "jobs.db"
+DB_PATH = Path(os.getenv("JOB_AGENT_DB") or DATA_DIR / "jobs.db")
 RESUME_DIR = ROOT / "resumes"
 
 STATUSES = ["待投递", "已投递", "流程中", "Offer", "未通过", "放弃"]
 
-# 面试环节：列名 -> 显示名
+# 面试环节：列名 -> 显示名（顺序 = 流程先后，用来算"当前进度"）
 STAGES = {
     "written_test": "笔试",
     "interview1": "一面",
@@ -24,7 +25,7 @@ STAGES = {
 }
 
 TEXT_FIELDS = [
-    "company", "position", "city", "channel", "applied_date", "resume_version",
+    "company", "position", "city", "channel", "contact_date", "applied_date", "resume_version",
     "jd_url", "jd_text", "status", "next_step", "next_date", "notes",
 ]
 EDITABLE = set(TEXT_FIELDS) | set(STAGES)
@@ -35,6 +36,7 @@ LABELS = {
     "position": "岗位",
     "city": "城市",
     "channel": "渠道",
+    "contact_date": "沟通日期",
     "applied_date": "投递日期",
     "resume_version": "简历版本",
     "jd_url": "JD链接",
@@ -54,6 +56,7 @@ CREATE TABLE IF NOT EXISTS applications (
   position TEXT NOT NULL,
   city TEXT DEFAULT '',
   channel TEXT DEFAULT '',
+  contact_date TEXT,
   applied_date TEXT,
   resume_version TEXT DEFAULT '',
   jd_url TEXT DEFAULT '',
@@ -65,8 +68,27 @@ CREATE TABLE IF NOT EXISTS applications (
   notes TEXT DEFAULT '',
   created_at TEXT,
   updated_at TEXT
-)
+);
+CREATE TABLE IF NOT EXISTS interviews (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  app_id INTEGER NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+  stage TEXT NOT NULL,          -- STAGES 的键
+  scheduled_at TEXT,            -- 面试时间 'YYYY-MM-DD HH:MM'
+  booked_date TEXT,             -- 约到面试的日期，用来统计"每日约面"
+  mode TEXT DEFAULT '',         -- 线上 / 线下 / 电话
+  location TEXT DEFAULT '',     -- 地址或会议链接
+  result TEXT DEFAULT '待面试',
+  notes TEXT DEFAULT '',
+  created_at TEXT
+);
 """
+
+# 旧库里没有的列：(表, 列, 类型)
+MIGRATIONS = [("applications", "contact_date", "TEXT")]
+
+INTERVIEW_RESULTS = ["待面试", "已面待结果", "通过", "未通过", "取消"]
+INTERVIEW_MODES = ["线上", "线下", "电话"]
+INTERVIEW_FIELDS = {"stage", "scheduled_at", "booked_date", "mode", "location", "result", "notes"}
 
 
 def _now() -> str:
@@ -74,10 +96,14 @@ def _now() -> str:
 
 
 def connect() -> sqlite3.Connection:
-    DATA_DIR.mkdir(exist_ok=True)
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
-    conn.execute(SCHEMA)
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.executescript(SCHEMA)
+    for table, col, typ in MIGRATIONS:
+        if col not in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
     return conn
 
 
@@ -112,6 +138,53 @@ def list_df() -> pd.DataFrame:
     for c in STAGES:
         df[c] = df[c].fillna(0).astype(bool)
     return df
+
+
+def existing_keys() -> set[tuple[str, str]]:
+    """已有记录的 (公司, 岗位)，导入时用来去重"""
+    with connect() as conn:
+        return {(r[0].strip(), r[1].strip()) for r in conn.execute("SELECT company, position FROM applications")}
+
+
+# ---------- 面试安排 ----------
+
+def add_interview(app_id: int, stage: str, scheduled_at: str | None, booked_date: str | None = None,
+                  mode: str = "", location: str = "", notes: str = "") -> int:
+    """记一场约到的面试，同时把投递记录里对应环节勾上、状态改成流程中"""
+    if stage not in STAGES:
+        raise ValueError(f"未知的面试环节：{stage}")
+    with connect() as conn:
+        cur = conn.execute(
+            "INSERT INTO interviews (app_id, stage, scheduled_at, booked_date, mode, location, notes, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (int(app_id), stage, scheduled_at, booked_date or date.today().isoformat(), mode, location, notes,
+             _now()))
+        conn.execute(f"UPDATE applications SET {stage} = 1, updated_at = ?,"
+                     " status = CASE WHEN status IN ('待投递', '已投递') THEN '流程中' ELSE status END"
+                     " WHERE id = ?", (_now(), int(app_id)))
+        return cur.lastrowid
+
+
+def update_interview(iv_id: int, changes: dict) -> None:
+    data = {k: v for k, v in changes.items() if k in INTERVIEW_FIELDS}
+    if not data:
+        return
+    sets = ", ".join(f"{k} = ?" for k in data)
+    with connect() as conn:
+        conn.execute(f"UPDATE interviews SET {sets} WHERE id = ?", [*data.values(), int(iv_id)])
+
+
+def delete_interviews(iv_ids: list[int]) -> None:
+    with connect() as conn:
+        conn.executemany("DELETE FROM interviews WHERE id = ?", [(int(i),) for i in iv_ids])
+
+
+def interviews_df() -> pd.DataFrame:
+    """所有面试安排，带上公司和岗位"""
+    with connect() as conn:
+        return pd.read_sql_query(
+            "SELECT i.*, a.company, a.position FROM interviews i JOIN applications a ON a.id = i.app_id"
+            " ORDER BY i.scheduled_at", conn)
 
 
 def resume_versions() -> list[str]:
