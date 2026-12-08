@@ -1,4 +1,4 @@
-"""项目文件夹 → 简历：扫描交付物、确认哪些是自己做的、按目标岗位生成项目经历和核心优势、保存为简历版本"""
+"""项目文件夹 → 简历：扫描交付物、确认哪些是自己做的、按目标岗位生成项目描述和核心优势、逐条存进项目库"""
 import subprocess
 import sys
 from pathlib import Path
@@ -6,10 +6,10 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from job_agent import projects, ui
+from job_agent import db, projects, ui
 
 ui.setup()
-ui.page_header("📝 项目 → 简历", "选一个项目文件夹，勾选你自己做的文件，按目标岗位生成「项目经历」和「核心优势」")
+ui.page_header("📝 项目 → 简历", "选一个项目文件夹，勾选你自己做的文件，按目标岗位生成项目描述和核心优势，存进项目库")
 
 ss = st.session_state
 ROLES = list(projects.ROLE_GUIDE)
@@ -54,7 +54,121 @@ def set_mine(edited: pd.DataFrame, value: bool, folders: list[str] | None = None
     ss["files_gen"] = ss.get("files_gen", 0) + 1
 
 
-tab_gen, tab_saved, tab_map = st.tabs(["🧾 生成", "📚 已保存的版本", "🧩 后缀 → 技能"])
+def render_result(res: dict):
+    """第 4 步：逐个项目检查、修改，勾选要保存的，存进项目库（同名项目 + 同目标岗位会更新）"""
+    result, role = res["result"], res["role"]
+    gen = ss.get("result_gen", 0)
+    existing = {p["name"] for p in db.list_projects(role)}
+    with st.container(border=True):
+        st.markdown("##### 4. 检查、修改，保存到项目库")
+        if result["questions"]:
+            st.info("**建议补充这些信息，让描述更具体：**\n" + "\n".join(f"- {q}" for q in result["questions"]))
+        st.caption(f"目标岗位：{role}。「[待补充：…]」是需要你自己填的数字或细节。"
+                   "项目名和目标岗位都相同的，保存时会更新项目库里原来那条。")
+        edited_projects = []
+        for i, p in enumerate(result["projects"]):
+            with st.container(border=True):
+                h1, h2 = st.columns([5, 1], vertical_alignment="center")
+                keep = h2.checkbox("保存", value=True, key=f"keep_{gen}_{i}")
+                c1, c2, c3, c4 = st.columns([3, 2, 3, 2])
+                name = c1.text_input("项目名", value=p["name"], key=f"pn_{gen}_{i}")
+                h1.markdown(f"**项目 {i + 1}**" + ("　:orange[项目库里已有同名项目，保存会更新]"
+                                                   if name.strip() in existing else ""))
+                company = c2.text_input("公司", value=p["company"], key=f"pc_{gen}_{i}", placeholder="个人项目")
+                prole = c3.text_input("角色", value=p["role"], key=f"pr_{gen}_{i}")
+                period = c4.text_input("时间", value=p["period"], key=f"pp_{gen}_{i}")
+                bullets = st.text_area("要点（一行一条）", value="\n".join(p["bullets"]), key=f"pb_{gen}_{i}",
+                                       height=40 + 26 * max(3, len(p["bullets"])))
+                if keep and name.strip():
+                    edited_projects.append({"name": name, "company": company, "role": prole, "period": period,
+                                            "target_role": role, "bullets": bullets})
+        with st.container(border=True):
+            k1, k2 = st.columns([5, 1], vertical_alignment="center")
+            k1.markdown("**核心优势**")
+            keep_s = k2.checkbox("保存", value=bool(result["strengths"]), key=f"keep_s_{gen}",
+                                 help=f"保存后会替换项目库里「{role}」原来的核心优势")
+            strengths = st.text_area("核心优势（一行一条）", value="\n".join(result["strengths"]), key=f"ps_{gen}",
+                                     height=40 + 26 * max(3, len(result["strengths"])))
+            if result["skills"]:
+                st.caption("技能关键词：" + "、".join(result["skills"]))
+        s1, s2, _ = st.columns([1.4, 1.2, 3])
+        if s1.button("💾 保存到项目库", type="primary", width="stretch",
+                     disabled=not edited_projects and not keep_s):
+            added, updated = [], []
+            for p in edited_projects:
+                _, is_update = db.save_project(p)
+                (updated if is_update else added).append(p["name"].strip())
+            if keep_s:
+                db.save_strengths(role, strengths.splitlines())
+            msg = "，".join(x for x in [f"新增 {len(added)} 个项目" if added else "",
+                                        f"更新 {len(updated)} 个项目（{'、'.join(updated)}）" if updated else "",
+                                        "核心优势已更新" if keep_s else ""] if x)
+            st.toast("已保存到项目库")
+            st.success(f"{msg}。在「📚 项目库」里可以查看、导出。")
+        s2.download_button("导出 Markdown", projects.library_markdown(
+            edited_projects, {role: strengths.splitlines()} if keep_s else {}, title=f"项目描述 - {role}"
+        ).encode("utf-8"), file_name=f"项目描述_{role}.md", mime="text/markdown", width="stretch", key="dl_result")
+
+
+def project_label(p: dict, show_target: bool = False) -> str:
+    meta = " · ".join(x for x in (p.get("role"), p.get("period"), p.get("target_role") if show_target else "") if x)
+    return f"**{p['name']}** · {p.get('company') or '个人项目'}" + (f"　:gray[{meta}]" if meta else "")
+
+
+def render_library():
+    items = db.list_projects()
+    strengths = db.list_strengths()
+    if not items and not strengths:
+        st.info("项目库还是空的。在「生成」里生成项目描述后点「保存到项目库」。")
+    else:
+        with st.container(border=True):
+            f1, f2 = st.columns([4, 1.3], vertical_alignment="bottom")
+            roles = list(dict.fromkeys([*ROLES, *(p["target_role"] for p in items)]))
+            pick = f1.segmented_control("目标岗位", ["全部", *roles], default="全部", key="lib_role") or "全部"
+            view = items if pick == "全部" else [p for p in items if p["target_role"] == pick]
+            view_s = strengths if pick == "全部" else {k: v for k, v in strengths.items() if k == pick}
+            f2.download_button("导出全部 Markdown", projects.library_markdown(view, view_s).encode("utf-8"),
+                               file_name="项目库.md", mime="text/markdown", width="stretch", key="dl_lib",
+                               disabled=not view and not view_s)
+            for r, xs in view_s.items():
+                with st.expander(f"**核心优势** · {r}", expanded=False):
+                    st.markdown("\n".join(f"- {x}" for x in xs))
+            st.markdown(f"###### 项目（{len(view)}）")
+            if not view:
+                st.caption("这个目标岗位下还没有项目。")
+            for p in view:
+                with st.expander(project_label(p, show_target=pick == "全部"), expanded=False):
+                    st.markdown("\n".join(f"- {b}" for b in p["bullets"].splitlines() if b.strip()) or "（没有要点）")
+                    st.caption(f"目标岗位：{p['target_role']} · 更新于 {p['updated_at'][:16].replace('T', ' ')}")
+                    d1, d2, _ = st.columns([1.2, 1, 3])
+                    d1.download_button("导出 Markdown", "\n".join(projects.project_markdown(p)).encode("utf-8"),
+                                       file_name=f"{projects.safe_name(p['name'])}.md", mime="text/markdown",
+                                       width="stretch", key=f"dl_p_{p['id']}")
+                    with d2.popover("删除", width="stretch"):
+                        st.caption("从项目库删除这个项目，不可恢复")
+                        if st.button("确认删除", type="primary", key=f"del_p_{p['id']}"):
+                            db.delete_project(p["id"])
+                            st.rerun()
+
+    versions = projects.list_versions()
+    if versions:
+        with st.expander(f"以前保存的简历版本（resumes 文件夹里的 {len(versions)} 个 .md，只读）"):
+            names = {p.name: p for p in versions}
+            path = names[st.selectbox("简历版本", list(names))]
+            text = path.read_text("utf-8")
+            for block in projects.split_markdown(text):
+                if block["kind"] == "md":
+                    st.markdown(block["text"])
+                    continue
+                st.markdown(block["title"])
+                for item in block["items"]:
+                    with st.expander(project_label(item)):
+                        st.markdown(item["body"] or "（没有要点）")
+            st.download_button("导出 Markdown", text.encode("utf-8"), file_name=path.name, mime="text/markdown",
+                               key="dl_saved")
+
+
+tab_gen, tab_lib, tab_map = st.tabs(["🧾 生成", "📚 项目库", "🧩 后缀 → 技能"])
 
 # ---------- 生成 ----------
 with tab_gen:
@@ -147,77 +261,22 @@ with tab_gen:
                            + f"；prompt 约 {usage['chars']} 字")
                 with st.expander("查看发给模型的内容"):
                     st.code(prompt, language="markdown", wrap_lines=True)
-            if st.button("✨ 生成项目经历和核心优势", type="primary", disabled=mine.empty):
+            if st.button("✨ 生成项目描述和核心优势", type="primary", disabled=mine.empty):
                 with st.spinner("生成中…（深度思考模式可能要一两分钟）"):
                     try:
                         result = projects.generate(prompt, thinking=thinking)
-                        title = f"{role}版 - {ss.get('proj_company') or Path(ss['proj_root']).name}"
-                        ss["proj_result"] = {"result": result, "role": role,
-                                             "md": projects.to_markdown(result, title, role), "title": title}
+                        ss["proj_result"] = {"result": result, "role": role}
                         ss["result_gen"] = ss.get("result_gen", 0) + 1
                     except Exception as e:  # noqa: BLE001
                         st.error(f"生成失败：{e}（可以去「模型设置」测试连接）")
 
         res = ss.get("proj_result")
         if res:
-            with st.container(border=True):
-                st.markdown("##### 4. 检查、修改、保存为简历版本")
-                if res["result"]["questions"]:
-                    st.info("**建议补充这些信息，让简历更具体：**\n" +
-                            "\n".join(f"- {q}" for q in res["result"]["questions"]))
-                st.caption("「[待补充：…]」是需要你自己填的数字或细节。左边改，右边预览。")
-                gen = ss.get("result_gen", 0)
-                e1, e2 = st.columns(2, gap="medium")
-                md = e1.text_area("Markdown", value=res["md"], height=480, key=f"md_{gen}",
-                                  label_visibility="collapsed")
-                with e2.container(height=480, border=False):
-                    st.markdown(md)
-                s1, s2, s3, s4 = st.columns([3, 1.2, 1.2, 1.2], vertical_alignment="bottom")
-                name = s1.text_input("简历版本名", value=res["title"], key=f"ver_{gen}",
-                                     help="保存为 resumes/<版本名>.md，「投递管理」新增投递时可以选这个版本")
-                overwrite = s2.checkbox("覆盖同名版本")
-                if s3.button("💾 保存版本", type="primary", width="stretch"):
-                    try:
-                        path = projects.save_version(name, md, overwrite=overwrite)
-                        st.toast(f"已保存：{path.name}")
-                        st.success(f"已保存为简历版本「{path.name}」，在「投递管理 → 新增投递」的简历版本里可以选。")
-                    except FileExistsError as e:
-                        st.error(f"{e}，勾选「覆盖同名版本」或换个名字")
-                s4.download_button("导出 Markdown", md.encode("utf-8"),
-                                   file_name=f"{projects.safe_name(name)}.md", mime="text/markdown",
-                                   width="stretch", key="dl_result")
+            render_result(res)
 
-# ---------- 已保存的版本 ----------
-with tab_saved:
-    versions = projects.list_versions()
-    if not versions:
-        st.info("还没有保存的 Markdown 简历版本。生成后点「保存版本」，会存到 resumes/ 文件夹。")
-    else:
-        names = {p.name: p for p in versions}
-        with st.container(border=True):
-            pick = st.selectbox("简历版本", list(names))
-            path = names[pick]
-            text = path.read_text("utf-8")
-            for block in projects.split_markdown(text):
-                if block["kind"] == "md":
-                    st.markdown(block["text"])
-                    continue
-                st.markdown(block["title"])
-                if block["intro"]:
-                    st.markdown(block["intro"])
-                st.caption(f"共 {len(block['items'])} 个项目，点开看要点")
-                for item in block["items"]:
-                    meta = " · ".join(x for x in (item["role"], item["period"]) if x)
-                    label = f"**{item['name']}** · {item['company'] or '个人项目'}" + (f"　:gray[{meta}]" if meta else "")
-                    with st.expander(label, expanded=False):
-                        st.markdown(item["body"] or "（没有要点）")
-            d1, d2, _ = st.columns([1, 1, 3])
-            d1.download_button("导出 Markdown", text.encode("utf-8"), file_name=path.name, mime="text/markdown",
-                               width="stretch", key="dl_saved")
-            if d2.checkbox("确认删除这个版本"):
-                if d2.button("删除", width="stretch"):
-                    path.unlink()
-                    st.rerun()
+# ---------- 项目库 ----------
+with tab_lib:
+    render_library()
 
 # ---------- 后缀 → 技能 ----------
 with tab_map:

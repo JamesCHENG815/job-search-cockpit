@@ -81,6 +81,23 @@ CREATE TABLE IF NOT EXISTS interviews (
   notes TEXT DEFAULT '',
   created_at TEXT
 );
+CREATE TABLE IF NOT EXISTS projects (   -- 项目库：「项目 → 简历」生成后逐条保存
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  company TEXT DEFAULT '',      -- 空 = 个人项目
+  role TEXT DEFAULT '',         -- 在项目里的角色
+  period TEXT DEFAULT '',
+  target_role TEXT NOT NULL,    -- 目标岗位：数据分析师 / AI 应用工程师
+  bullets TEXT DEFAULT '',      -- 要点，一行一条
+  created_at TEXT,
+  updated_at TEXT,
+  UNIQUE (name, target_role)
+);
+CREATE TABLE IF NOT EXISTS strengths (  -- 核心优势：每个目标岗位一条，最近一次保存的覆盖旧的
+  target_role TEXT PRIMARY KEY,
+  items TEXT DEFAULT '',        -- 一行一条
+  updated_at TEXT
+);
 """
 
 # 旧库里没有的列：(表, 列, 类型)
@@ -185,6 +202,55 @@ def interviews_df() -> pd.DataFrame:
         return pd.read_sql_query(
             "SELECT i.*, a.company, a.position FROM interviews i JOIN applications a ON a.id = i.app_id"
             " ORDER BY i.scheduled_at", conn)
+
+
+# ---------- 项目库 ----------
+
+PROJECT_FIELDS = ("name", "company", "role", "period", "target_role", "bullets")
+
+
+def save_project(p: dict) -> tuple[int, bool]:
+    """同名项目 + 同目标岗位就更新，否则新增。返回 (id, 是否是更新)"""
+    data = {k: str(p.get(k) or "").strip() for k in PROJECT_FIELDS}
+    if not data["name"] or not data["target_role"]:
+        raise ValueError("项目名和目标岗位不能为空")
+    now = _now()
+    with connect() as conn:
+        row = conn.execute("SELECT id FROM projects WHERE name = ? AND target_role = ?",
+                           (data["name"], data["target_role"])).fetchone()
+        if row:
+            sets = ", ".join(f"{k} = ?" for k in data)
+            conn.execute(f"UPDATE projects SET {sets}, updated_at = ? WHERE id = ?", [*data.values(), now, row[0]])
+            return row[0], True
+        cols = ", ".join(data)
+        cur = conn.execute(f"INSERT INTO projects ({cols}, created_at, updated_at) VALUES ({', '.join('?' * len(data))}, ?, ?)",
+                           [*data.values(), now, now])
+        return cur.lastrowid, False
+
+
+def list_projects(target_role: str | None = None) -> list[dict]:
+    sql = "SELECT * FROM projects" + (" WHERE target_role = ?" if target_role else "") + " ORDER BY updated_at DESC"
+    with connect() as conn:
+        return [dict(r) for r in conn.execute(sql, (target_role,) if target_role else ())]
+
+
+def delete_project(project_id: int) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM projects WHERE id = ?", (int(project_id),))
+
+
+def save_strengths(target_role: str, items: list[str]) -> None:
+    text = "\n".join(s.strip() for s in items if s.strip())
+    with connect() as conn:
+        conn.execute("INSERT INTO strengths (target_role, items, updated_at) VALUES (?, ?, ?)"
+                     " ON CONFLICT(target_role) DO UPDATE SET items = excluded.items, updated_at = excluded.updated_at",
+                     (target_role, text, _now()))
+
+
+def list_strengths() -> dict[str, list[str]]:
+    with connect() as conn:
+        return {r["target_role"]: [x for x in r["items"].splitlines() if x.strip()]
+                for r in conn.execute("SELECT * FROM strengths ORDER BY target_role")}
 
 
 def resume_versions() -> list[str]:

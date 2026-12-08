@@ -1,5 +1,5 @@
 """项目文件夹 → 简历「项目经历」「核心优势」：扫描交付物、按后缀推断技能、推断公司、
-抽取文件摘要、拼 prompt 调模型、渲染 Markdown、保存为简历版本（resumes/*.md）。"""
+抽取文件摘要、拼 prompt 调模型、项目库导出 Markdown、解析以前存的 resumes/*.md。"""
 from __future__ import annotations
 
 import json
@@ -346,20 +346,30 @@ def generate(prompt: str, thinking: bool = False) -> dict:
     }
 
 
-# ---------- Markdown / 简历版本 ----------
+# ---------- Markdown 导出 / 旧的简历版本 ----------
 
-def to_markdown(result: dict, title: str, role: str) -> str:
-    lines = [f"# {title}", "", f"> 目标岗位：{role}　·　生成于 {datetime.now():%Y-%m-%d}", ""]
-    if result.get("strengths"):
-        lines += ["## 核心优势", "", *[f"- {s}" for s in result["strengths"]], ""]
-    if result.get("projects"):
-        lines += ["## 项目经历", ""]
-        for p in result["projects"]:
-            meta = "｜".join(x for x in (p.get("company"), p.get("role"), p.get("period")) if x)
-            lines += [f"### {p.get('name') or '项目'}" + (f"｜{meta}" if meta else ""), ""]
-            lines += [f"- {b}" for b in p.get("bullets", [])] + [""]
-    if result.get("skills"):
-        lines += ["## 技能", "", "、".join(result["skills"]), ""]
+def project_markdown(p: dict) -> list[str]:
+    """一个项目（项目库的一行，bullets 是一行一条的文本或列表）→ Markdown 行"""
+    meta = "｜".join(x for x in (p.get("company") or "个人项目", p.get("role"), p.get("period")) if x)
+    bullets = p.get("bullets") or []
+    if isinstance(bullets, str):
+        bullets = bullets.splitlines()
+    return [f"### {p.get('name') or '项目'}｜{meta}", "", *[f"- {b.strip()}" for b in bullets if b.strip()], ""]
+
+
+def library_markdown(items: list[dict], strengths: dict[str, list[str]] | None = None,
+                     title: str = "项目库") -> str:
+    """项目库导出：按目标岗位分组，先核心优势再项目经历"""
+    lines = [f"# {title}", "", f"> 导出于 {datetime.now():%Y-%m-%d}", ""]
+    strengths = strengths or {}
+    roles = list(dict.fromkeys([*(p["target_role"] for p in items), *strengths]))
+    for role in roles:
+        ps = [p for p in items if p["target_role"] == role]
+        lines += [f"## {role}", ""]
+        if strengths.get(role):
+            lines += ["**核心优势**", "", *[f"- {s}" for s in strengths[role]], ""]
+        for p in ps:
+            lines += project_markdown(p)
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -408,20 +418,11 @@ def split_markdown(text: str) -> list[dict]:
 
 def safe_name(name: str) -> str:
     name = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", name).strip(" ._")
-    return name[:60] or "简历版本"
-
-
-def save_version(name: str, markdown: str, overwrite: bool = False) -> Path:
-    """存成 resumes/<名称>.md，投递管理的「简历版本」下拉里能选到"""
-    RESUME_DIR.mkdir(parents=True, exist_ok=True)
-    path = RESUME_DIR / f"{safe_name(name)}.md"
-    if path.exists() and not overwrite:
-        raise FileExistsError(f"已经有同名的简历版本：{path.name}")
-    path.write_text(markdown, "utf-8")
-    return path
+    return name[:60] or "项目"
 
 
 def list_versions() -> list[Path]:
+    """以前存成 resumes/*.md 的简历版本（只读展示，不再新建）"""
     if not RESUME_DIR.exists():
         return []
     return sorted(RESUME_DIR.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
