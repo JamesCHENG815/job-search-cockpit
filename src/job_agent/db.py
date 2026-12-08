@@ -11,7 +11,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = ROOT / "data"
 DB_PATH = Path(os.getenv("JOB_AGENT_DB") or DATA_DIR / "jobs.db")
-RESUME_DIR = ROOT / "resumes"
+RESUME_DIR = Path(os.getenv("JOB_AGENT_RESUME_DIR") or ROOT / "resumes")  # 测试时也可以指向临时文件夹
 
 STATUSES = ["待投递", "已投递", "流程中", "Offer", "未通过", "放弃"]
 

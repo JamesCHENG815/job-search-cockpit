@@ -15,7 +15,10 @@ pages = {
         st.Page("views/dashboard.py", title="概览", icon=":material/dashboard:", default=True),
         st.Page("views/applications.py", title="投递管理", icon=":material/work:"),
         st.Page("views/interviews.py", title="面试日程", icon=":material/event:"),
-        # 后续模块：项目文件夹 → 简历、AI 模拟面试
+    ],
+    "简历": [
+        st.Page("views/resume_builder.py", title="项目 → 简历", icon=":material/description:"),
+        # 后续模块：AI 模拟面试
     ],
     "设置": [
         st.Page("views/settings.py", title="模型设置", icon=":material/tune:"),
