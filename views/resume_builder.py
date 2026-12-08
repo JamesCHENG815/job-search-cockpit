@@ -198,7 +198,19 @@ with tab_saved:
             pick = st.selectbox("简历版本", list(names))
             path = names[pick]
             text = path.read_text("utf-8")
-            st.markdown(text)
+            for block in projects.split_markdown(text):
+                if block["kind"] == "md":
+                    st.markdown(block["text"])
+                    continue
+                st.markdown(block["title"])
+                if block["intro"]:
+                    st.markdown(block["intro"])
+                st.caption(f"共 {len(block['items'])} 个项目，点开看要点")
+                for item in block["items"]:
+                    meta = " · ".join(x for x in (item["role"], item["period"]) if x)
+                    label = f"**{item['name']}** · {item['company'] or '个人项目'}" + (f"　:gray[{meta}]" if meta else "")
+                    with st.expander(label, expanded=False):
+                        st.markdown(item["body"] or "（没有要点）")
             d1, d2, _ = st.columns([1, 1, 3])
             d1.download_button("导出 Markdown", text.encode("utf-8"), file_name=path.name, mime="text/markdown",
                                width="stretch", key="dl_saved")

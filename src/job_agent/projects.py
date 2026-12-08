@@ -363,6 +363,49 @@ def to_markdown(result: dict, title: str, role: str) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+_ROLE_WORDS = re.compile(r"负责|执行|参与|成员|主导|牵头|开发|分析师|工程师|实习|助理|经理|角色")
+
+
+def _parse_project_heading(heading: str) -> dict:
+    """'项目名｜公司｜角色｜时间'（空的部分在生成时被省略）→ 各字段。
+    时间按含 4 位年份识别；只剩一段时，像角色就当角色，否则当公司。"""
+    parts = [x.strip() for x in re.split(r"[｜|]", heading) if x.strip()]
+    name = parts[0] if parts else "项目"
+    rest = parts[1:]
+    period = next((x for x in reversed(rest) if re.search(r"\d{4}", x)), "")
+    rest = [x for x in rest if x != period]
+    company = role = ""
+    if len(rest) >= 2:
+        company, role = rest[0], "｜".join(rest[1:])
+    elif rest:
+        if _ROLE_WORDS.search(rest[0]):
+            role = rest[0]
+        else:
+            company = rest[0]
+    return {"name": name, "company": company, "role": role, "period": period}
+
+
+def split_markdown(text: str) -> list[dict]:
+    """把简历版本的 Markdown 切成块，方便页面上把项目经历做成折叠列表：
+    [{"kind": "md", "text": ...}, {"kind": "projects", "title": "## 项目经历", "items": [{name, company, role, period, body}]}]
+    只认 '## 项目经历' 下面的 '### ' 小节，其他内容原样返回。"""
+    blocks: list[dict] = []
+    sections = re.split(r"(?m)^(?=## )", text)
+    for sec in sections:
+        if not re.match(r"## +项目经历", sec):
+            if sec.strip():
+                blocks.append({"kind": "md", "text": sec})
+            continue
+        title, _, body = sec.partition("\n")
+        chunks = re.split(r"(?m)^### +", body)
+        intro, items = chunks[0], []
+        for ch in chunks[1:]:
+            heading, _, content = ch.partition("\n")
+            items.append(_parse_project_heading(heading) | {"body": content.strip()})
+        blocks.append({"kind": "projects", "title": title.strip(), "intro": intro.strip(), "items": items})
+    return blocks
+
+
 def safe_name(name: str) -> str:
     name = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", name).strip(" ._")
     return name[:60] or "简历版本"
