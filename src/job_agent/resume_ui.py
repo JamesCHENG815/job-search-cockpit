@@ -1,4 +1,6 @@
-"""项目文件夹 → 简历：扫描交付物、确认哪些是自己做的、按目标岗位生成项目描述和核心优势、逐条存进项目库"""
+"""「简历」分组四个页面共用的界面逻辑：生成项目描述 / 项目库 / 组装简历 / 后缀 → 技能。
+页面文件（views/resume_*.py、views/skill_map.py）只调这里的 render_*()。
+页面之间靠 session_state 传数据；切页时 Streamlit 会清掉没渲染的控件状态，keep_state() 负责保住。"""
 import subprocess
 import sys
 from pathlib import Path
@@ -6,13 +8,25 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from job_agent import db, projects, resume_docx, ui
-
-ui.setup()
-ui.page_header("📝 项目 → 简历", "选一个项目文件夹，勾选你自己做的文件，按目标岗位生成项目描述和核心优势，存进项目库")
+from . import db, projects, resume_docx, ui
 
 ss = st.session_state
 ROLES = list(projects.ROLE_GUIDE)
+
+PAGE_GENERATE = "views/resume_generate.py"
+PAGE_LIBRARY = "views/resume_library.py"
+PAGE_ASSEMBLE = "views/resume_assemble.py"
+PAGE_SKILLS = "views/skill_map.py"
+
+# 「生成」页里要跨页面保留的控件状态（data_editor 不能这样保，单独同步到 proj_files）
+_KEEP_PREFIXES = ("proj_", "keep_", "pn_", "pc_", "pr_", "pp_", "pb_", "ps_")
+
+
+def keep_state() -> None:
+    """app.py 每次运行时调用：把要保留的控件值重新写回 session_state，切到别的页面再回来不丢"""
+    for k in list(ss.keys()):
+        if isinstance(k, str) and k.startswith(_KEEP_PREFIXES):
+            ss[k] = ss[k]
 
 _PICK_SCRIPT = ("import tkinter as tk; from tkinter import filedialog; r = tk.Tk(); r.withdraw(); "
                 "r.attributes('-topmost', True); print(filedialog.askdirectory(title='选择项目文件夹') or '')")
@@ -46,6 +60,15 @@ def do_scan():
     ss.pop("proj_result", None)
 
 
+def _sync_files(key: str) -> None:
+    """文件表里的勾选和说明一改就写回 proj_files，切页回来还在"""
+    df = ss["proj_files"].copy()
+    for row, changes in (ss.get(key) or {}).get("edited_rows", {}).items():
+        for col, val in changes.items():
+            df.at[df.index[int(row)], col] = val
+    ss["proj_files"] = df
+
+
 def set_mine(edited: pd.DataFrame, value: bool, folders: list[str] | None = None):
     df = edited.copy()
     mask = df["folder"].isin(folders) if folders else pd.Series(True, index=df.index)
@@ -67,27 +90,32 @@ def render_result(res: dict):
                    "项目名和目标岗位都相同的，保存时会更新项目库里原来那条。")
         edited_projects = []
         for i, p in enumerate(result["projects"]):
+            for k, v in {"keep": True, "pn": p["name"], "pc": p["company"], "pr": p["role"], "pp": p["period"],
+                         "pb": "\n".join(p["bullets"])}.items():
+                ss.setdefault(f"{k}_{gen}_{i}", v)
             with st.container(border=True):
                 h1, h2 = st.columns([5, 1], vertical_alignment="center")
-                keep = h2.checkbox("保存", value=True, key=f"keep_{gen}_{i}")
+                keep = h2.checkbox("保存", key=f"keep_{gen}_{i}")
                 c1, c2, c3, c4 = st.columns([3, 2, 3, 2])
-                name = c1.text_input("项目名", value=p["name"], key=f"pn_{gen}_{i}")
+                name = c1.text_input("项目名", key=f"pn_{gen}_{i}")
                 h1.markdown(f"**项目 {i + 1}**" + ("　:orange[项目库里已有同名项目，保存会更新]"
                                                    if name.strip() in existing else ""))
-                company = c2.text_input("公司", value=p["company"], key=f"pc_{gen}_{i}", placeholder="个人项目")
-                prole = c3.text_input("角色", value=p["role"], key=f"pr_{gen}_{i}")
-                period = c4.text_input("时间", value=p["period"], key=f"pp_{gen}_{i}")
-                bullets = st.text_area("要点（一行一条）", value="\n".join(p["bullets"]), key=f"pb_{gen}_{i}",
+                company = c2.text_input("公司", key=f"pc_{gen}_{i}", placeholder="个人项目")
+                prole = c3.text_input("角色", key=f"pr_{gen}_{i}")
+                period = c4.text_input("时间", key=f"pp_{gen}_{i}")
+                bullets = st.text_area("要点（一行一条）", key=f"pb_{gen}_{i}",
                                        height=40 + 26 * max(3, len(p["bullets"])))
                 if keep and name.strip():
                     edited_projects.append({"name": name, "company": company, "role": prole, "period": period,
                                             "target_role": role, "bullets": bullets})
+        ss.setdefault(f"keep_s_{gen}", bool(result["strengths"]))
+        ss.setdefault(f"ps_{gen}", "\n".join(result["strengths"]))
         with st.container(border=True):
             k1, k2 = st.columns([5, 1], vertical_alignment="center")
             k1.markdown("**核心优势**")
-            keep_s = k2.checkbox("保存", value=bool(result["strengths"]), key=f"keep_s_{gen}",
+            keep_s = k2.checkbox("保存", key=f"keep_s_{gen}",
                                  help=f"保存后会替换项目库里「{role}」原来的核心优势")
-            strengths = st.text_area("核心优势（一行一条）", value="\n".join(result["strengths"]), key=f"ps_{gen}",
+            strengths = st.text_area("核心优势（一行一条）", key=f"ps_{gen}",
                                      height=40 + 26 * max(3, len(result["strengths"])))
             if result["skills"]:
                 st.caption("技能关键词：" + "、".join(result["skills"]))
@@ -104,7 +132,8 @@ def render_result(res: dict):
                                         f"更新 {len(updated)} 个项目（{'、'.join(updated)}）" if updated else "",
                                         "核心优势已更新" if keep_s else ""] if x)
             st.toast("已保存到项目库")
-            st.success(f"{msg}。在「📚 项目库」里可以查看、导出。")
+            st.success(f"{msg}。")
+            st.page_link(PAGE_LIBRARY, label="去项目库查看", icon=":material/arrow_forward:")
         s2.download_button("导出 Markdown", projects.library_markdown(
             edited_projects, {role: strengths.splitlines()} if keep_s else {}, title=f"项目描述 - {role}"
         ).encode("utf-8"), file_name=f"项目描述_{role}.md", mime="text/markdown", width="stretch", key="dl_result")
@@ -119,7 +148,8 @@ def render_library():
     items = db.list_projects()
     strengths = db.list_strengths()
     if not items and not strengths:
-        st.info("项目库还是空的。在「生成」里生成项目描述后点「保存到项目库」。")
+        st.info("项目库还是空的。先生成项目描述并「保存到项目库」。")
+        st.page_link(PAGE_GENERATE, label="去生成项目描述", icon=":material/arrow_forward:")
     else:
         with st.container(border=True):
             f1, f2 = st.columns([4, 1.3], vertical_alignment="bottom")
@@ -134,6 +164,7 @@ def render_library():
                 with st.expander(f"**核心优势** · {r}", expanded=False):
                     st.markdown("\n".join(f"- {x}" for x in xs))
             st.markdown(f"###### 项目（{len(view)}）")
+            st.page_link(PAGE_ASSEMBLE, label="挑项目组装简历、导出 Word", icon=":material/arrow_forward:")
             if not view:
                 st.caption("这个目标岗位下还没有项目。")
             for p in view:
@@ -244,7 +275,8 @@ def render_assemble():
         if len(pick_proj) > 2:
             st.caption(":orange[选了超过 2 个项目，一页可能放不下。]")
         if not lib:
-            st.caption("项目库还是空的：先在「生成」里生成并保存项目，或在「项目库」里导入以前的项目。")
+            st.caption("项目库还是空的：先生成并保存项目，或在项目库里导入以前的项目。")
+            st.page_link(PAGE_GENERATE, label="去生成项目描述", icon=":material/arrow_forward:")
         s1, s2 = st.columns([1, 2], gap="medium")
         src = s1.selectbox("核心优势", ["不放", *[f"用已保存的：{r}" for r in strengths], "手填"])
         default_s = "\n".join(strengths.get(src.removeprefix("用已保存的："), [])) if src.startswith("用已保存的") else ""
@@ -265,10 +297,7 @@ def render_assemble():
                                key="dl_docx")
 
 
-tab_gen, tab_lib, tab_cv, tab_map = st.tabs(["🧾 生成", "📚 项目库", "📄 组装简历", "🧩 后缀 → 技能"])
-
-# ---------- 生成 ----------
-with tab_gen:
+def render_generate():
     with st.container(border=True):
         st.markdown("##### 1. 选择项目文件夹")
         c1, c2, c3 = st.columns([6, 1.2, 1.2], vertical_alignment="bottom")
@@ -303,7 +332,7 @@ with tab_gen:
                 st.bar_chart(pd.Series(stat["by_skill"], name="文件数"), horizontal=True, height=220,
                              color=ui.PRIMARY)
             else:
-                st.caption("没有能对应到技能的后缀，可以在「后缀 → 技能」里补充。")
+                st.caption("没有能对应到技能的后缀，可以在「后缀 → 技能」页面里补充。")
         with right.container(border=True):
             st.markdown("##### 公司")
             share = ss.get("proj_share", 0)
@@ -328,9 +357,10 @@ with tab_gen:
                 "readable": st.column_config.CheckboxColumn("可读内容", disabled=True, width="small"),
                 "note": st.column_config.TextColumn("说明（可选）", width="medium"),
             }
+            fkey = f"files_{ss.get('files_gen', 0)}"
             edited = st.data_editor(base, column_config=cfg, column_order=list(cfg), hide_index=True,
-                                    width="stretch", height=min(420, 38 + 35 * len(base)),
-                                    key=f"files_{ss.get('files_gen', 0)}")
+                                    width="stretch", height=min(420, 38 + 35 * len(base)), key=fkey,
+                                    on_change=_sync_files, args=(fkey,))
             b1, b2, b3, b4 = st.columns([3, 1.3, 1, 1], vertical_alignment="bottom")
             folders_pick = b1.multiselect("按子文件夹批量勾选", sorted(base["folder"].unique()), placeholder="选子文件夹")
             b2.button("勾选这些文件夹", disabled=not folders_pick, width="stretch",
@@ -371,16 +401,8 @@ with tab_gen:
         if res:
             render_result(res)
 
-# ---------- 项目库 ----------
-with tab_lib:
-    render_library()
 
-# ---------- 组装简历 ----------
-with tab_cv:
-    render_assemble()
-
-# ---------- 后缀 → 技能 ----------
-with tab_map:
+def render_skill_map():
     with st.container(border=True):
         st.markdown("##### 文件后缀对应的技能")
         st.caption(f"扫描时按这张表推断技能，可以增删改，保存在 {projects.SKILL_MAP_PATH}（改完重新扫描生效）")

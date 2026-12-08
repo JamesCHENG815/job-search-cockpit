@@ -7,6 +7,8 @@ import streamlit as st
 ROOT = Path(__file__).parent
 sys.path.insert(0, str(ROOT / "src"))
 
+from job_agent import resume_ui  # noqa: E402  （src 加进 sys.path 之后才能导入）
+
 st.set_page_config(page_title="求职 Agent", page_icon="💼", layout="wide")
 st.logo(str(ROOT / "assets" / "logo.svg"), size="large")
 
@@ -17,11 +19,15 @@ pages = {
         st.Page("views/interviews.py", title="面试日程", icon=":material/event:"),
     ],
     "简历": [
-        st.Page("views/resume_builder.py", title="项目 → 简历", icon=":material/description:"),
+        st.Page("views/resume_generate.py", title="生成项目描述", icon=":material/auto_awesome:"),
+        st.Page("views/resume_library.py", title="项目库", icon=":material/folder_special:"),
+        st.Page("views/resume_assemble.py", title="组装简历", icon=":material/description:"),
+        st.Page("views/skill_map.py", title="后缀 → 技能", icon=":material/category:"),
         # 后续模块：AI 模拟面试
     ],
     "设置": [
         st.Page("views/settings.py", title="模型设置", icon=":material/tune:"),
     ],
 }
+resume_ui.keep_state()  # 切页面时保住「生成项目描述」页的输入和生成结果
 st.navigation(pages).run()
