@@ -4,13 +4,21 @@ from pathlib import Path
 
 import streamlit as st
 
-sys.path.insert(0, str(Path(__file__).parent / "src"))
+ROOT = Path(__file__).parent
+sys.path.insert(0, str(ROOT / "src"))
 
 st.set_page_config(page_title="求职 Agent", page_icon="💼", layout="wide")
+st.logo(str(ROOT / "assets" / "logo.svg"), size="large")
 
-pages = [
-    st.Page("views/tracker.py", title="投递追踪", icon="📮", default=True),
-    # 后续模块：项目文件夹 → 简历、AI 模拟面试
-    st.Page("views/settings.py", title="模型设置", icon="⚙️"),
-]
+pages = {
+    "工作台": [
+        st.Page("views/dashboard.py", title="概览", icon=":material/dashboard:", default=True),
+        st.Page("views/applications.py", title="投递管理", icon=":material/work:"),
+        st.Page("views/interviews.py", title="面试日程", icon=":material/event:"),
+        # 后续模块：项目文件夹 → 简历、AI 模拟面试
+    ],
+    "设置": [
+        st.Page("views/settings.py", title="模型设置", icon=":material/tune:"),
+    ],
+}
 st.navigation(pages).run()

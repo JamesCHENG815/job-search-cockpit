@@ -1,0 +1,200 @@
+"""各页面共用的界面工具：数据加载、日期/进度计算、页面标题、面试时间线、全局样式。"""
+from __future__ import annotations
+
+import html
+from datetime import date, datetime, timedelta
+
+import numpy as np
+import pandas as pd
+import streamlit as st
+
+from . import db
+
+STAGE_COLS = list(db.STAGES)
+INTERVIEW_COLS = ["interview1", "interview2", "interview3", "hr_interview"]
+STAGE_BY_LABEL = {v: k for k, v in db.STAGES.items()}
+ACTIVE = ["已投递", "流程中"]
+WEEKDAYS = "一二三四五六日"
+# 和 .streamlit/config.toml 里的 chartCategoricalColors 对应
+METRIC_COLORS = {"沟通公司": "#4F46E5", "投递简历": "#F59E0B", "约到面试": "#10B981"}
+PRIMARY = "#4F46E5"
+
+CSS = """
+<style>
+/* 内容区宽度和留白 */
+.block-container {padding-top: 2.2rem; padding-bottom: 3rem; max-width: 1560px;}
+/* 带边框的容器做成卡片：轻微阴影 */
+[data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"]),
+[data-testid="stMetric"] {box-shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 1px 3px rgba(16, 24, 40, .05);}
+[data-testid="stMetric"] {padding: .9rem 1.1rem; min-height: 7.4rem;}
+[data-testid="stMetricLabel"] p {font-size: .85rem; opacity: .75;}
+/* 标签页：更醒目的选中态 */
+.stTabs [data-baseweb="tab-list"] {gap: .25rem;}
+.stTabs [data-baseweb="tab"] {padding: .4rem .9rem; border-radius: .6rem .6rem 0 0;}
+/* 页面标题下的说明 */
+.ja-sub {opacity: .65; margin: -.6rem 0 1.2rem; font-size: .95rem;}
+/* 面试时间线 */
+.ja-tl {display: flex; flex-direction: column; gap: .55rem;}
+.ja-item {display: flex; gap: .85rem; align-items: center; padding: .6rem .75rem; border-radius: .7rem;
+          border: 1px solid rgba(127, 127, 160, .18);}
+.ja-item.today {border-color: rgba(79, 70, 229, .55); background: rgba(79, 70, 229, .06);}
+.ja-date {min-width: 3.3rem; text-align: center; border-radius: .55rem; padding: .3rem .2rem;
+          background: rgba(99, 102, 241, .14); color: #6366F1; line-height: 1.15;}
+.ja-date b {display: block; font-size: 1.05rem;}
+.ja-date span {font-size: .72rem; opacity: .85;}
+.ja-main {flex: 1; min-width: 0;}
+.ja-title {font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
+.ja-meta {font-size: .8rem; opacity: .65; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
+.ja-tag {font-size: .72rem; padding: .1rem .5rem; border-radius: 999px; white-space: nowrap;
+         background: rgba(16, 185, 129, .16); color: #10B981; font-weight: 600;}
+.ja-tag.soon {background: rgba(245, 158, 11, .18); color: #F59E0B;}
+.ja-tag.now {background: #6366F1; color: #fff;}
+.ja-empty {opacity: .6; font-size: .9rem; padding: .4rem 0;}
+</style>
+"""
+
+
+def setup() -> None:
+    """每个页面开头调用：注入样式"""
+    st.html(CSS)
+
+
+def page_header(title: str, subtitle: str = "") -> None:
+    st.title(title)
+    if subtitle:
+        st.html(f'<div class="ja-sub">{subtitle}</div>')
+
+
+# ---------- 数据 ----------
+
+def to_date(v):
+    if v is None or v == "" or (isinstance(v, float) and pd.isna(v)):
+        return None
+    try:
+        return date.fromisoformat(str(v)[:10])
+    except ValueError:
+        return None
+
+
+def norm(v):
+    """把表格里的值统一成能和数据库比较 / 写入的形式"""
+    if v is None:
+        return None
+    if isinstance(v, (bool, np.bool_)):
+        return int(bool(v))
+    try:
+        if pd.isna(v):
+            return None
+    except (TypeError, ValueError):
+        pass
+    if isinstance(v, (date, pd.Timestamp)):
+        return v.isoformat()[:10]
+    if isinstance(v, np.integer):
+        return int(v)
+    return v
+
+
+def collect_changes(before_df: pd.DataFrame, after_df: pd.DataFrame, cols: list[str], conv=norm) -> dict:
+    """对比编辑前后的表格，返回 {id: {列: 新值}}"""
+    orig = before_df.set_index("id")
+    out = {}
+    for row in after_df.itertuples(index=False):
+        row = row._asdict()
+        before = orig.loc[row["id"]]
+        changes = {c: conv(row[c]) for c in cols if c != "id" and conv(row[c]) != conv(before[c])}
+        if changes:
+            out[int(row["id"])] = changes
+    return out
+
+
+def progress(row) -> str:
+    """当前进度：走到的最后一个环节"""
+    if row["status"] == "Offer":
+        return "Offer"
+    for c in reversed(STAGE_COLS):
+        if row[c]:
+            return db.STAGES[c]
+    return "未进面" if row["status"] in ACTIVE else "—"
+
+
+def fmt_slot(s) -> str:
+    """'2026-12-10 14:00' -> '12-10 周四 14:00'"""
+    ts = pd.to_datetime(s, errors="coerce")
+    if pd.isna(ts):
+        return "时间未定"
+    return f"{ts:%m-%d} 周{WEEKDAYS[ts.weekday()]} {ts:%H:%M}"
+
+
+def day_counts(dates: pd.Series, keys: pd.Series | None = None) -> pd.Series:
+    """按天计数；给了 keys 就按天数不重复的 key（同一天沟通同一家公司的多个岗位只算一家）"""
+    d = pd.to_datetime(dates, errors="coerce").dt.date
+    if keys is None:
+        return d.value_counts()
+    return pd.DataFrame({"d": d, "k": keys}).dropna().groupby("d")["k"].nunique()
+
+
+def load() -> dict:
+    """页面要用的全部数据"""
+    df = db.list_df()
+    ivs = db.interviews_df()
+    df["progress"] = df.apply(progress, axis=1) if not df.empty else pd.Series(dtype=str)
+    today = date.today()
+    daily = {
+        "沟通公司": day_counts(df["contact_date"], df["company"]),
+        "投递简历": day_counts(df.loc[df["status"] != "待投递", "applied_date"]),
+        "约到面试": day_counts(ivs["booked_date"]),
+    }
+    up = ivs[ivs["result"] == "待面试"].copy()
+    up["ts"] = pd.to_datetime(up["scheduled_at"], errors="coerce")
+    up = up[(up["ts"] >= pd.Timestamp(today)) & (up["ts"] < pd.Timestamp(today + timedelta(days=8)))]
+    return {"df": df, "ivs": ivs, "daily": daily, "upcoming": up.sort_values("ts"), "today": today}
+
+
+# ---------- 面试时间线 ----------
+
+def _countdown(ts: pd.Timestamp, today: date) -> tuple[str, str]:
+    days = (ts.date() - today).days
+    if days == 0:
+        return "今天", "now"
+    if days == 1:
+        return "明天", "soon"
+    if days == 2:
+        return "后天", "soon"
+    return f"{days} 天后", ""
+
+
+def timeline(upcoming: pd.DataFrame, today: date, limit: int | None = None) -> None:
+    """接下来的面试：日期块 + 公司岗位 + 环节/形式/地点 + 倒计时"""
+    if upcoming.empty:
+        st.html('<div class="ja-empty">未来 7 天没有面试安排。</div>')
+        return
+    rows = upcoming.head(limit) if limit else upcoming
+    items = []
+    for r in rows.itertuples():
+        ts = r.ts
+        tag, cls = _countdown(ts, today)
+        meta = " · ".join(x for x in [db.STAGES.get(r.stage, r.stage), f"{ts:%H:%M}", r.mode, r.location] if x)
+        e = html.escape
+        items.append(
+            f'<div class="ja-item{" today" if cls == "now" else ""}">'
+            f'<div class="ja-date"><b>{ts:%m/%d}</b><span>周{WEEKDAYS[ts.weekday()]}</span></div>'
+            f'<div class="ja-main"><div class="ja-title">{e(r.company)} · {e(r.position)}</div>'
+            f'<div class="ja-meta">{e(meta)}</div></div>'
+            f'<span class="ja-tag {cls}">{tag}</span></div>')
+    more = len(upcoming) - len(rows)
+    tail = f'<div class="ja-empty">还有 {more} 场，去「面试日程」查看</div>' if more > 0 else ""
+    st.html(f'<div class="ja-tl">{"".join(items)}{tail}</div>')
+
+
+def text_color() -> str:
+    """图表里文字标签的颜色，跟随当前浅色 / 深色主题"""
+    return "#E6E8F0" if st.context.theme.type == "dark" else "#1F2433"
+
+
+def greeting() -> str:
+    h = datetime.now().hour
+    return "早上好" if h < 11 else "中午好" if h < 13 else "下午好" if h < 18 else "晚上好"
+
+
+def today_str(d: date) -> str:
+    return f"{d.month} 月 {d.day} 日 · 周{WEEKDAYS[d.weekday()]}"

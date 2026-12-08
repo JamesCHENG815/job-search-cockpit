@@ -1,8 +1,9 @@
 import streamlit as st
 
-from job_agent import llm
+from job_agent import llm, ui
 
-st.title("⚙️ 模型设置")
+ui.setup()
+ui.page_header("⚙️ 模型设置", "改项目根目录下的 .env 切换模型，保存后刷新本页")
 
 s = llm.settings()
 key = s["api_key"]

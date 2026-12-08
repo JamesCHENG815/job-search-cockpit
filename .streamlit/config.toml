@@ -1,0 +1,47 @@
+# 界面主题：靛蓝主色 + 浅灰背景 + 圆角卡片；浅色 / 深色两套，跟随系统，也可在右上角菜单切换
+
+[client]
+toolbarMode = "minimal"   # 去掉右上角的 Deploy 按钮
+
+[server]
+runOnSave = true          # 改了代码自动刷新
+
+[theme]
+font = "'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif"
+headingFontWeights = [700, 650, 600, 600, 600, 600]
+headingFontSizes = ["1.9rem", "1.35rem", "1.1rem"]
+baseRadius = "0.75rem"
+buttonRadius = "0.6rem"
+metricValueFontSize = "1.85rem"
+metricValueFontWeight = 650
+showWidgetBorder = true
+
+[theme.light]
+primaryColor = "#4F46E5"
+backgroundColor = "#F7F8FC"
+secondaryBackgroundColor = "#EEF0F7"
+textColor = "#1F2433"
+borderColor = "#E3E6EF"
+linkColor = "#4F46E5"
+dataframeHeaderBackgroundColor = "#F1F2F8"
+chartCategoricalColors = ["#4F46E5", "#F59E0B", "#10B981", "#EC4899", "#0EA5E9", "#8B5CF6"]
+
+[theme.light.sidebar]
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F3F4FA"
+borderColor = "#ECEEF4"
+
+[theme.dark]
+primaryColor = "#818CF8"
+backgroundColor = "#0F1220"
+secondaryBackgroundColor = "#1A1E30"
+textColor = "#E6E8F0"
+borderColor = "#2A3047"
+linkColor = "#A5B4FC"
+dataframeHeaderBackgroundColor = "#171B2B"
+chartCategoricalColors = ["#818CF8", "#FBBF24", "#34D399", "#F472B6", "#38BDF8", "#A78BFA"]
+
+[theme.dark.sidebar]
+backgroundColor = "#13172A"
+secondaryBackgroundColor = "#1C2136"
+borderColor = "#232842"

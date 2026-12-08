@@ -21,9 +21,14 @@ uv run streamlit run app.py      # http://localhost:8501
 ## 结构
 
 ```
-app.py                入口，st.navigation 注册页面（新模块在这里加 st.Page）
-views/tracker.py      投递追踪页面
+app.py                入口，st.navigation 分组注册页面（新模块在这里加 st.Page）、侧边栏 logo
+views/dashboard.py    概览：指标卡片、接下来的面试、每日动态、面试进度、转化漏斗、按简历版本/渠道
+views/applications.py 投递管理：投递列表（筛选/编辑/导出）、新增投递（JD 截图/文字识别）、导入 Excel
+views/interviews.py   面试日程：未来 7 天时间线、记一场面试、全部面试安排
 views/settings.py     模型设置 / 测试连接
+src/job_agent/ui.py   页面共用：ui.setup()（注入样式）、page_header()、load()（全部数据）、timeline()、norm() 等
+.streamlit/config.toml 主题（浅色/深色两套、主色、字体、圆角）
+assets/logo.svg       侧边栏 logo
 src/job_agent/db.py   SQLite 存储（data/jobs.db），表 applications、interviews；环境变量 JOB_AGENT_DB 可指向测试库
 src/job_agent/excel_io.py  Excel/CSV 导入（猜列对应、转换状态/日期）和导出
 src/job_agent/llm.py  大模型统一接口：chat()、parse_json()、extract_jd()
@@ -38,15 +43,18 @@ data/                 数据库（不进 git）
 - `views/` 里的页面文件不是包，靠 `app.py` 把 `src/` 加进 `sys.path` 来 `from job_agent import ...`。
 - Streamlit ≥ 1.50：用 `width="stretch"`，不要用已弃用的 `use_container_width`。
 - `st.data_editor` 的 DateColumn 要求 datetime 类型列：用 `pd.to_datetime(..., errors="coerce")` 转换。
-- 写入 SQLite 前把 numpy.bool_ / numpy.int64 转成 Python int（见 tracker.py 的 `norm()`）。
+- 写入 SQLite 前把 numpy.bool_ / numpy.int64 转成 Python int（见 `ui.norm()`）。
+- 每个页面开头 `ui.setup()`，标题用 `ui.page_header(标题, 副标题)`；分块内容放 `st.container(border=True)` 卡片里，小标题用 `#####`。
+- 颜色：主色和图表色在 `.streamlit/config.toml`，图表里写死的颜色要和它对应（`ui.METRIC_COLORS`），选中间色调让浅色/深色都看得清；图表文字标签用 `ui.text_color()`。
+- 用户数据拼进 HTML（`st.html`）前要 `html.escape`。
 - `db.update()` 只接受 `EDITABLE` 白名单里的列名。新加字段时，同时改 `SCHEMA`、`TEXT_FIELDS`/`STAGES` 和 `LABELS`。表已经存在时，`CREATE TABLE IF NOT EXISTS` 不会补新列：在 `db.MIGRATIONS` 里加一行，`connect()` 会自动 `ALTER TABLE`。可导入的字段在 `excel_io.IMPORT_FIELDS`。
 - 测试别碰真实数据：`$env:JOB_AGENT_DB="某个临时路径\test.db"` 再启动。
 - `.env`、`.venv/`、`data/*.db` 不能提交。
 - 仓库里（代码、文档、提交说明、示例数据）不能出现个人姓名、真实投递的公司名、做过的项目名；示例统一用「示例公司」「某项目」这类占位。真实数据只存在 `data/` 里。
 
-## 已完成：投递追踪（views/tracker.py）
+## 已完成：概览 / 投递管理 / 面试日程
 
-- 顶部：总数指标 + 今日沟通/投递/约面（和昨天比）、未来 7 天面试提醒、每日动态柱状图（沟通公司数按天去重、投递数、约到面试数）、当前面试进度分布
+- 概览：总数指标 + 今日沟通/投递/约面（和昨天比）、未来 7 天面试时间线（今天/明天/N 天后）、每日动态柱状图（沟通公司数按天去重、投递数、约到面试数）、当前面试进度分布、转化漏斗、按简历版本/渠道的进面率
 - 面试安排（interviews 表）：环节、面试时间、约到日期、形式、地点；添加时自动勾上环节并把状态改成流程中
 - 导入 Excel/CSV：自动猜列对应（可手动改）、识别"二面/挂了/offer"这类状态写法、按公司+岗位去重；有导入模板
 - 投递列表按状态/渠道/投递日期/关键词筛选，导出筛选结果为 Excel 或 CSV（带当前进度和面试安排）
