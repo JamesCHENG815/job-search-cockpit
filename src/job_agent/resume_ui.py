@@ -1,0 +1,422 @@
+"""「简历」分组四个页面共用的界面逻辑：生成项目描述 / 项目库 / 组装简历 / 后缀 → 技能。
+页面文件（views/resume_*.py、views/skill_map.py）只调这里的 render_*()。
+页面之间靠 session_state 传数据；切页时 Streamlit 会清掉没渲染的控件状态，keep_state() 负责保住。"""
+import subprocess
+import sys
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+
+from . import db, projects, resume_docx, ui
+
+ss = st.session_state
+ROLES = list(projects.ROLE_GUIDE)
+
+PAGE_GENERATE = "views/resume_generate.py"
+PAGE_LIBRARY = "views/resume_library.py"
+PAGE_ASSEMBLE = "views/resume_assemble.py"
+PAGE_SKILLS = "views/skill_map.py"
+
+# 「生成」页里要跨页面保留的控件状态（data_editor 不能这样保，单独同步到 proj_files）
+_KEEP_PREFIXES = ("proj_", "keep_", "pn_", "pc_", "pr_", "pp_", "pb_", "ps_")
+
+
+def keep_state() -> None:
+    """app.py 每次运行时调用：把要保留的控件值重新写回 session_state，切到别的页面再回来不丢"""
+    for k in list(ss.keys()):
+        if isinstance(k, str) and k.startswith(_KEEP_PREFIXES):
+            ss[k] = ss[k]
+
+_PICK_SCRIPT = ("import tkinter as tk; from tkinter import filedialog; r = tk.Tk(); r.withdraw(); "
+                "r.attributes('-topmost', True); print(filedialog.askdirectory(title='选择项目文件夹') or '')")
+
+
+def pick_folder():
+    """在本机弹出选择文件夹的窗口（单独进程里跑 tkinter，避免卡住 Streamlit）"""
+    try:
+        out = subprocess.run([sys.executable, "-c", _PICK_SCRIPT], capture_output=True, text=True,
+                             encoding="utf-8", timeout=600).stdout.strip()
+    except Exception as e:  # noqa: BLE001
+        ss["pick_error"] = f"打不开选择窗口：{e}，请直接粘贴路径"
+        return
+    if out:
+        ss["proj_folder"] = str(Path(out))
+
+
+def do_scan():
+    folder = ss.get("proj_folder", "").strip().strip('"')
+    try:
+        files = projects.scan(folder)
+    except Exception as e:  # noqa: BLE001
+        ss["scan_error"] = str(e)
+        return
+    ss.pop("scan_error", None)
+    files.insert(0, "mine", False)
+    files["note"] = ""
+    company, share = projects.infer_company(folder, files)
+    ss.update(proj_files=files, proj_root=folder, proj_company=company, proj_share=share,
+              files_gen=ss.get("files_gen", 0) + 1)
+    ss.pop("proj_result", None)
+
+
+def _sync_files(key: str) -> None:
+    """文件表里的勾选和说明一改就写回 proj_files，切页回来还在"""
+    df = ss["proj_files"].copy()
+    for row, changes in (ss.get(key) or {}).get("edited_rows", {}).items():
+        for col, val in changes.items():
+            df.at[df.index[int(row)], col] = val
+    ss["proj_files"] = df
+
+
+def set_mine(edited: pd.DataFrame, value: bool, folders: list[str] | None = None):
+    df = edited.copy()
+    mask = df["folder"].isin(folders) if folders else pd.Series(True, index=df.index)
+    df.loc[mask, "mine"] = value
+    ss["proj_files"] = df
+    ss["files_gen"] = ss.get("files_gen", 0) + 1
+
+
+def render_result(res: dict):
+    """第 4 步：逐个项目检查、修改，勾选要保存的，存进项目库（同名项目 + 同目标岗位会更新）"""
+    result, role = res["result"], res["role"]
+    gen = ss.get("result_gen", 0)
+    existing = {p["name"] for p in db.list_projects(role)}
+    with st.container(border=True):
+        st.markdown("##### 4. 检查、修改，保存到项目库")
+        if result["questions"]:
+            st.info("**建议补充这些信息，让描述更具体：**\n" + "\n".join(f"- {q}" for q in result["questions"]))
+        st.caption(f"目标岗位：{role}。「[待补充：…]」是需要你自己填的数字或细节。"
+                   "项目名和目标岗位都相同的，保存时会更新项目库里原来那条。")
+        edited_projects = []
+        for i, p in enumerate(result["projects"]):
+            for k, v in {"keep": True, "pn": p["name"], "pc": p["company"], "pr": p["role"], "pp": p["period"],
+                         "pb": "\n".join(p["bullets"])}.items():
+                ss.setdefault(f"{k}_{gen}_{i}", v)
+            with st.container(border=True):
+                h1, h2 = st.columns([5, 1], vertical_alignment="center")
+                keep = h2.checkbox("保存", key=f"keep_{gen}_{i}")
+                c1, c2, c3, c4 = st.columns([3, 2, 3, 2])
+                name = c1.text_input("项目名", key=f"pn_{gen}_{i}")
+                h1.markdown(f"**项目 {i + 1}**" + ("　:orange[项目库里已有同名项目，保存会更新]"
+                                                   if name.strip() in existing else ""))
+                company = c2.text_input("公司", key=f"pc_{gen}_{i}", placeholder="个人项目")
+                prole = c3.text_input("角色", key=f"pr_{gen}_{i}")
+                period = c4.text_input("时间", key=f"pp_{gen}_{i}")
+                bullets = st.text_area("要点（一行一条）", key=f"pb_{gen}_{i}",
+                                       height=40 + 26 * max(3, len(p["bullets"])))
+                if keep and name.strip():
+                    edited_projects.append({"name": name, "company": company, "role": prole, "period": period,
+                                            "target_role": role, "bullets": bullets})
+        ss.setdefault(f"keep_s_{gen}", bool(result["strengths"]))
+        ss.setdefault(f"ps_{gen}", "\n".join(result["strengths"]))
+        with st.container(border=True):
+            k1, k2 = st.columns([5, 1], vertical_alignment="center")
+            k1.markdown("**核心优势**")
+            keep_s = k2.checkbox("保存", key=f"keep_s_{gen}",
+                                 help=f"保存后会替换项目库里「{role}」原来的核心优势")
+            strengths = st.text_area("核心优势（一行一条）", key=f"ps_{gen}",
+                                     height=40 + 26 * max(3, len(result["strengths"])))
+            if result["skills"]:
+                st.caption("技能关键词：" + "、".join(result["skills"]))
+        s1, s2, _ = st.columns([1.4, 1.2, 3])
+        if s1.button("💾 保存到项目库", type="primary", width="stretch",
+                     disabled=not edited_projects and not keep_s):
+            added, updated = [], []
+            for p in edited_projects:
+                _, is_update = db.save_project(p)
+                (updated if is_update else added).append(p["name"].strip())
+            if keep_s:
+                db.save_strengths(role, strengths.splitlines())
+            msg = "，".join(x for x in [f"新增 {len(added)} 个项目" if added else "",
+                                        f"更新 {len(updated)} 个项目（{'、'.join(updated)}）" if updated else "",
+                                        "核心优势已更新" if keep_s else ""] if x)
+            st.toast("已保存到项目库")
+            st.success(f"{msg}。")
+            st.page_link(PAGE_LIBRARY, label="去项目库查看", icon=":material/arrow_forward:")
+        s2.download_button("导出 Markdown", projects.library_markdown(
+            edited_projects, {role: strengths.splitlines()} if keep_s else {}, title=f"项目描述 - {role}"
+        ).encode("utf-8"), file_name=f"项目描述_{role}.md", mime="text/markdown", width="stretch", key="dl_result")
+
+
+def project_label(p: dict, show_target: bool = False) -> str:
+    meta = " · ".join(x for x in (p.get("role"), p.get("period"), p.get("target_role") if show_target else "") if x)
+    return f"**{p['name']}** · {p.get('company') or '个人项目'}" + (f"　:gray[{meta}]" if meta else "")
+
+
+def render_library():
+    items = db.list_projects()
+    strengths = db.list_strengths()
+    if not items and not strengths:
+        st.info("项目库还是空的。先生成项目描述并「保存到项目库」。")
+        st.page_link(PAGE_GENERATE, label="去生成项目描述", icon=":material/arrow_forward:")
+    else:
+        with st.container(border=True):
+            f1, f2 = st.columns([4, 1.3], vertical_alignment="bottom")
+            roles = list(dict.fromkeys([*ROLES, *(p["target_role"] for p in items)]))
+            pick = f1.segmented_control("目标岗位", ["全部", *roles], default="全部", key="lib_role") or "全部"
+            view = items if pick == "全部" else [p for p in items if p["target_role"] == pick]
+            view_s = strengths if pick == "全部" else {k: v for k, v in strengths.items() if k == pick}
+            f2.download_button("导出全部 Markdown", projects.library_markdown(view, view_s).encode("utf-8"),
+                               file_name="项目库.md", mime="text/markdown", width="stretch", key="dl_lib",
+                               disabled=not view and not view_s)
+            for r, xs in view_s.items():
+                with st.expander(f"**核心优势** · {r}", expanded=False):
+                    st.markdown("\n".join(f"- {x}" for x in xs))
+            st.markdown(f"###### 项目（{len(view)}）")
+            st.page_link(PAGE_ASSEMBLE, label="挑项目组装简历、导出 Word", icon=":material/arrow_forward:")
+            if not view:
+                st.caption("这个目标岗位下还没有项目。")
+            for p in view:
+                with st.expander(project_label(p, show_target=pick == "全部"), expanded=False):
+                    st.markdown("\n".join(f"- {b}" for b in p["bullets"].splitlines() if b.strip()) or "（没有要点）")
+                    st.caption(f"目标岗位：{p['target_role']} · 更新于 {p['updated_at'][:16].replace('T', ' ')}")
+                    d1, d2, _ = st.columns([1.2, 1, 3])
+                    d1.download_button("导出 Markdown", "\n".join(projects.project_markdown(p)).encode("utf-8"),
+                                       file_name=f"{projects.safe_name(p['name'])}.md", mime="text/markdown",
+                                       width="stretch", key=f"dl_p_{p['id']}")
+                    with d2.popover("删除", width="stretch"):
+                        st.caption("从项目库删除这个项目，不可恢复")
+                        if st.button("确认删除", type="primary", key=f"del_p_{p['id']}"):
+                            db.delete_project(p["id"])
+                            st.rerun()
+
+    olds = projects.old_projects()
+    if olds:
+        with st.container(border=True):
+            st.markdown(f"###### 以前保存的项目（{len(olds)}）")
+            st.caption("来自以前存在 resumes 文件夹里的 .md，只读；点「导入项目库」后就能在「组装简历」里选。")
+            in_lib = {(p["name"], p["target_role"]) for p in items}
+            for i, p in enumerate(olds):
+                with st.expander(project_label(p), expanded=False):
+                    st.markdown("\n".join(f"- {b}" for b in p["bullets"].splitlines()) or "（没有要点）")
+                    target = p["target_role"] or ROLES[0]
+                    st.caption(f"来源：{p['source']} · 目标岗位：{target}")
+                    if (p["name"], target) in in_lib:
+                        st.caption("✅ 已在项目库里")
+                    elif st.button("导入项目库", key=f"imp_{i}"):
+                        db.save_project(p | {"target_role": target})
+                        st.toast(f"已导入：{p['name']}")
+                        st.rerun()
+
+
+def render_assemble():
+    """组装简历：个人信息 / 教育 / 工作经历存在本地数据库，项目从项目库里挑，生成 Word"""
+    st.caption("个人信息、教育和工作经历只存在本机的 data/ 数据库里（不进 git），填一次下次自动带出。")
+
+    with st.container(border=True):
+        st.markdown("##### 👤 个人信息")
+        prof = db.get_profile()
+        with st.form("profile_form", border=False):
+            cols = st.columns(4)
+            vals = {k: cols[i % 4].text_input(label + (" *" if k == "name" else ""), value=prof[k],
+                                              placeholder={"name": "张三", "headline": "数据分析师"}.get(k, ""))
+                    for i, (k, label) in enumerate(db.PROFILE_FIELDS.items())}
+            if st.form_submit_button("保存个人信息"):
+                db.save_profile(vals)
+                st.toast("个人信息已保存")
+                st.rerun()
+
+    with st.container(border=True):
+        st.markdown("##### 🎓 教育经历")
+        st.caption("可以加多行；时间写成 2019.09 这种格式。删除：选中行左侧后按 Delete。")
+        edu = pd.DataFrame(db.list_education(), columns=["school", *db.EDU_FIELDS[1:]])
+        edu_cfg = {"school": st.column_config.TextColumn("学校", required=True),
+                   "degree": st.column_config.TextColumn("学历"), "major": st.column_config.TextColumn("专业"),
+                   "start_date": st.column_config.TextColumn("开始"), "end_date": st.column_config.TextColumn("结束"),
+                   "note": st.column_config.TextColumn("说明（可选）", width="large")}
+        edu_new = st.data_editor(edu, column_config=edu_cfg, column_order=list(edu_cfg), num_rows="dynamic",
+                                 hide_index=True, width="stretch", key=f"edu_{ss.get('edu_gen', 0)}")
+        if st.button("保存教育经历"):
+            db.save_education(edu_new.to_dict("records"))
+            ss["edu_gen"] = ss.get("edu_gen", 0) + 1
+            st.toast("教育经历已保存")
+            st.rerun()
+
+    with st.container(border=True):
+        st.markdown("##### 🏢 工作经历")
+        st.caption("最后一栏是空的，填上就是新加一条；勾「删除」再保存就去掉。要点一行一条。")
+        works = db.list_work()
+        g = ss.get("work_gen", 0)
+        with st.form("work_form", border=False):
+            rows = []
+            for i, w in enumerate([*works, dict.fromkeys(db.WORK_FIELDS, "")]):
+                new = i == len(works)
+                st.markdown(f"**{'新增一条' if new else w['company']}**")
+                c = st.columns([3, 3, 1.5, 1.5, 1], vertical_alignment="bottom")
+                row = {"company": c[0].text_input("公司", w["company"], key=f"wc_{g}_{i}", placeholder="示例公司"),
+                       "title": c[1].text_input("职位", w["title"], key=f"wt_{g}_{i}"),
+                       "start_date": c[2].text_input("开始", w["start_date"], key=f"ws_{g}_{i}", placeholder="2022.07"),
+                       "end_date": c[3].text_input("结束", w["end_date"], key=f"we_{g}_{i}", placeholder="至今")}
+                drop = False if new else c[4].checkbox("删除", key=f"wd_{g}_{i}")
+                row["bullets"] = st.text_area("要点（一行一条）", w["bullets"], key=f"wb_{g}_{i}", height=90)
+                if not drop:
+                    rows.append(row)
+            if st.form_submit_button("保存工作经历"):
+                db.save_work(rows)
+                ss["work_gen"] = g + 1
+                st.toast("工作经历已保存")
+                st.rerun()
+
+    lib = db.list_projects()
+    strengths = db.list_strengths()
+    edus, works = db.list_education(), db.list_work()
+    with st.container(border=True):
+        st.markdown("##### 📄 选择放进这份简历的内容")
+        prof = db.get_profile()
+        edu_lab = {f"{e['school']} · {e['degree']} {e['major']}".strip(): e for e in edus}
+        work_lab = {f"{w['company']} · {w['title']}".strip(" ·"): w for w in works}
+        proj_lab = {f"{p['name']} · {p['company'] or '个人项目'}（{p['target_role']}）": p for p in lib}
+        a1, a2 = st.columns(2, gap="medium")
+        pick_edu = a1.multiselect("教育经历", list(edu_lab), default=list(edu_lab), placeholder="不放")
+        pick_work = a2.multiselect("工作经历", list(work_lab), default=list(work_lab), placeholder="不放")
+        pick_proj = st.multiselect("项目经历（从项目库里选，建议 2 个；按选择的先后排序）", list(proj_lab),
+                                   max_selections=4, placeholder="选项目")
+        if len(pick_proj) > 2:
+            st.caption(":orange[选了超过 2 个项目，一页可能放不下。]")
+        if not lib:
+            st.caption("项目库还是空的：先生成并保存项目，或在项目库里导入以前的项目。")
+            st.page_link(PAGE_GENERATE, label="去生成项目描述", icon=":material/arrow_forward:")
+        s1, s2 = st.columns([1, 2], gap="medium")
+        src = s1.selectbox("核心优势", ["不放", *[f"用已保存的：{r}" for r in strengths], "手填"])
+        default_s = "\n".join(strengths.get(src.removeprefix("用已保存的："), [])) if src.startswith("用已保存的") else ""
+        strengths_text = s2.text_area("核心优势（一行一条，可以改）", value=default_s, key=f"st_{src}", height=110,
+                                      disabled=src == "不放")
+        skills = st.text_input("专业技能（可选，一行写完，如：SQL、Python（pandas）、Power BI、Prompt 工程）")
+        if not prof["name"]:
+            st.warning("先在上面填写并保存姓名。")
+        if st.button("📝 生成 Word 简历", type="primary", disabled=not prof["name"]):
+            ss["resume_docx"] = resume_docx.build(
+                prof, [edu_lab[x] for x in pick_edu], [work_lab[x] for x in pick_work],
+                [proj_lab[x] for x in pick_proj], strengths_text.splitlines() if src != "不放" else [], skills)
+            st.toast("已生成，点下面的按钮下载")
+        if ss.get("resume_docx"):
+            st.download_button("⬇️ 下载简历（.docx）", ss["resume_docx"],
+                               file_name=f"{projects.safe_name(prof['name'] or '简历')}_简历.docx",
+                               mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                               key="dl_docx")
+
+
+def render_generate():
+    with st.container(border=True):
+        st.markdown("##### 1. 选择项目文件夹")
+        c1, c2, c3 = st.columns([6, 1.2, 1.2], vertical_alignment="bottom")
+        c1.text_input("文件夹路径", key="proj_folder", placeholder=r"例：D:\工作归档\某项目",
+                      help="可以直接粘贴资源管理器地址栏里的路径。路径只在本次使用，不会写进代码。")
+        c2.button("📁 浏览…", on_click=pick_folder, width="stretch")
+        c3.button("扫描", type="primary", on_click=do_scan, width="stretch",
+                  disabled=not ss.get("proj_folder", "").strip())
+        for k in ("pick_error", "scan_error"):
+            if ss.get(k):
+                st.error(ss.pop(k))
+
+    files: pd.DataFrame | None = ss.get("proj_files")
+    if files is None:
+        st.info("扫描后会列出文件夹里的交付物（.py / .sql / .xlsx / .pbix / .ipynb / 文档等），按后缀推断用到的技能。")
+    elif files.empty:
+        st.warning("这个文件夹里没有找到文件。")
+    else:
+        stat = projects.stats(files)
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("文件数", stat["total"])
+        m2.metric("能读取内容", int(files["readable"].sum()))
+        m3.metric("推断出的技能", len(stat["by_skill"]))
+        m4.metric("文件时间", f"{stat['date_range'][0][:7]} ~ {stat['date_range'][1][:7]}")
+        if len(files) >= projects.MAX_FILES:
+            st.warning(f"文件太多，只扫描了前 {projects.MAX_FILES} 个，建议选更具体的子文件夹。")
+
+        left, right = st.columns([3, 2], gap="medium")
+        with left.container(border=True):
+            st.markdown("##### 技能分布（按文件后缀）")
+            if stat["by_skill"]:
+                st.bar_chart(pd.Series(stat["by_skill"], name="文件数"), horizontal=True, height=220,
+                             color=ui.PRIMARY)
+            else:
+                st.caption("没有能对应到技能的后缀，可以在「后缀 → 技能」页面里补充。")
+        with right.container(border=True):
+            st.markdown("##### 公司")
+            share = ss.get("proj_share", 0)
+            st.text_input("在哪家公司做的", key="proj_company", placeholder="推断不出来就手动填，可以留空")
+            if ss.get("proj_company") and share:
+                st.caption(f"根据文件名推断：{share:.0%} 的文件名里带有这个名称，不对可以改。")
+            elif not share:
+                st.caption("文件名里没有占多数的公司名，推断不出来。")
+            st.caption("子文件夹：" + "、".join(f"{k}（{v}）" for k, v in stat["by_folder"].items()))
+
+        with st.container(border=True):
+            st.markdown("##### 2. 勾选你自己做的文件")
+            st.caption("AI 只会根据勾选的文件和你的说明来写。只负责一部分的项目，只勾你做的那部分；"
+                       "「说明」列可以写这个文件里你具体做了什么。")
+            base = ss["proj_files"]
+            cfg = {
+                "mine": st.column_config.CheckboxColumn("我做的", width="small"),
+                "path": st.column_config.TextColumn("文件", disabled=True, width="medium"),
+                "skill": st.column_config.TextColumn("技能", disabled=True, width="small"),
+                "size_kb": st.column_config.NumberColumn("大小 KB", disabled=True, width="small"),
+                "modified": st.column_config.TextColumn("修改日期", disabled=True),
+                "readable": st.column_config.CheckboxColumn("可读内容", disabled=True, width="small"),
+                "note": st.column_config.TextColumn("说明（可选）", width="medium"),
+            }
+            fkey = f"files_{ss.get('files_gen', 0)}"
+            edited = st.data_editor(base, column_config=cfg, column_order=list(cfg), hide_index=True,
+                                    width="stretch", height=min(420, 38 + 35 * len(base)), key=fkey,
+                                    on_change=_sync_files, args=(fkey,))
+            b1, b2, b3, b4 = st.columns([3, 1.3, 1, 1], vertical_alignment="bottom")
+            folders_pick = b1.multiselect("按子文件夹批量勾选", sorted(base["folder"].unique()), placeholder="选子文件夹")
+            b2.button("勾选这些文件夹", disabled=not folders_pick, width="stretch",
+                      on_click=set_mine, args=(edited, True, folders_pick))
+            b3.button("全选", width="stretch", on_click=set_mine, args=(edited, True))
+            b4.button("全不选", width="stretch", on_click=set_mine, args=(edited, False))
+
+        mine = edited[edited["mine"]].drop(columns=["mine"])
+        with st.container(border=True):
+            st.markdown("##### 3. 目标岗位和你的职责")
+            g1, g2 = st.columns([1, 2], gap="medium")
+            role = g1.radio("目标岗位", ROLES, key="proj_role")
+            thinking = g1.checkbox("深度思考（更慢、更费 token）", value=False)
+            notes = g2.text_area(
+                "你在这些项目里的职责", key="proj_notes", height=150,
+                placeholder="例：我是执行者，负责用户增长分析里的 SQL 取数和月度看板；问答助手只做了效果评测部分。\n"
+                            "可以写项目背景、时间、合作方式，有数字成果也可以写上（AI 不会自己编数字）。")
+            if mine.empty:
+                st.warning("先在上面勾选你做过的文件。")
+            prompt, usage = projects.build_prompt(ss["proj_root"], mine, role, ss.get("proj_company", ""), notes) \
+                if not mine.empty else ("", {})
+            if usage:
+                st.caption(f"已勾选 {usage['files']} 个文件：{usage['summarized']} 个抽取了内容摘要，"
+                           f"共列出 {usage['listed']} 个" + (f"，{usage['omitted']} 个因篇幅省略" if usage["omitted"] else "")
+                           + f"；prompt 约 {usage['chars']} 字")
+                with st.expander("查看发给模型的内容"):
+                    st.code(prompt, language="markdown", wrap_lines=True)
+            if st.button("✨ 生成项目描述和核心优势", type="primary", disabled=mine.empty):
+                with st.spinner("生成中…（深度思考模式可能要一两分钟）"):
+                    try:
+                        result = projects.generate(prompt, thinking=thinking)
+                        ss["proj_result"] = {"result": result, "role": role}
+                        ss["result_gen"] = ss.get("result_gen", 0) + 1
+                    except Exception as e:  # noqa: BLE001
+                        st.error(f"生成失败：{e}（可以去「模型设置」测试连接）")
+
+        res = ss.get("proj_result")
+        if res:
+            render_result(res)
+
+
+def render_skill_map():
+    with st.container(border=True):
+        st.markdown("##### 文件后缀对应的技能")
+        st.caption(f"扫描时按这张表推断技能，可以增删改，保存在 {projects.SKILL_MAP_PATH}（改完重新扫描生效）")
+        smap = projects.load_skill_map()
+        map_df = pd.DataFrame({"ext": list(smap), "skill": list(smap.values())})
+        edited_map = st.data_editor(
+            map_df, num_rows="dynamic", hide_index=True, width="stretch", key="skill_map",
+            column_config={"ext": st.column_config.TextColumn("后缀（如 .py）", required=True),
+                           "skill": st.column_config.TextColumn("技能", required=True)})
+        k1, k2, _ = st.columns([1, 1, 3])
+        if k1.button("保存", type="primary", width="stretch"):
+            projects.save_skill_map(dict(zip(edited_map["ext"], edited_map["skill"])))
+            st.toast("已保存")
+            st.rerun()
+        if k2.button("恢复默认", width="stretch"):
+            projects.SKILL_MAP_PATH.unlink(missing_ok=True)
+            st.rerun()

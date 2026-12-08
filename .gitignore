@@ -2,3 +2,8 @@
 .venv/
 __pycache__/
 data/*.db
+# 简历文件（含个人信息）不进 git
+resumes/*
+!resumes/.gitkeep
+# 本地配置（后缀→技能映射等）
+data/*.json

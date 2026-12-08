@@ -11,7 +11,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = ROOT / "data"
 DB_PATH = Path(os.getenv("JOB_AGENT_DB") or DATA_DIR / "jobs.db")
-RESUME_DIR = ROOT / "resumes"
+RESUME_DIR = Path(os.getenv("JOB_AGENT_RESUME_DIR") or ROOT / "resumes")  # 测试时也可以指向临时文件夹
 
 STATUSES = ["待投递", "已投递", "流程中", "Offer", "未通过", "放弃"]
 
@@ -80,6 +80,46 @@ CREATE TABLE IF NOT EXISTS interviews (
   result TEXT DEFAULT '待面试',
   notes TEXT DEFAULT '',
   created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS projects (   -- 项目库：「项目 → 简历」生成后逐条保存
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  company TEXT DEFAULT '',      -- 空 = 个人项目
+  role TEXT DEFAULT '',         -- 在项目里的角色
+  period TEXT DEFAULT '',
+  target_role TEXT NOT NULL,    -- 目标岗位：数据分析师 / AI 应用工程师
+  bullets TEXT DEFAULT '',      -- 要点，一行一条
+  created_at TEXT,
+  updated_at TEXT,
+  UNIQUE (name, target_role)
+);
+CREATE TABLE IF NOT EXISTS strengths (  -- 核心优势：每个目标岗位一条，最近一次保存的覆盖旧的
+  target_role TEXT PRIMARY KEY,
+  items TEXT DEFAULT '',        -- 一行一条
+  updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS profile (    -- 简历个人信息：键值对（PROFILE_FIELDS）
+  key TEXT PRIMARY KEY,
+  value TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS education (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  school TEXT NOT NULL,
+  degree TEXT DEFAULT '',       -- 学历：本科 / 硕士 …
+  major TEXT DEFAULT '',
+  start_date TEXT DEFAULT '',   -- 如 2019.09
+  end_date TEXT DEFAULT '',
+  note TEXT DEFAULT '',         -- 可选的一行说明：GPA、主修课程、奖项
+  sort INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS work_experience (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  company TEXT NOT NULL,
+  title TEXT DEFAULT '',        -- 职位
+  start_date TEXT DEFAULT '',
+  end_date TEXT DEFAULT '',
+  bullets TEXT DEFAULT '',      -- 要点，一行一条
+  sort INTEGER DEFAULT 0
 );
 """
 
@@ -185,6 +225,107 @@ def interviews_df() -> pd.DataFrame:
         return pd.read_sql_query(
             "SELECT i.*, a.company, a.position FROM interviews i JOIN applications a ON a.id = i.app_id"
             " ORDER BY i.scheduled_at", conn)
+
+
+# ---------- 项目库 ----------
+
+PROJECT_FIELDS = ("name", "company", "role", "period", "target_role", "bullets")
+
+
+def save_project(p: dict) -> tuple[int, bool]:
+    """同名项目 + 同目标岗位就更新，否则新增。返回 (id, 是否是更新)"""
+    data = {k: str(p.get(k) or "").strip() for k in PROJECT_FIELDS}
+    if not data["name"] or not data["target_role"]:
+        raise ValueError("项目名和目标岗位不能为空")
+    now = _now()
+    with connect() as conn:
+        row = conn.execute("SELECT id FROM projects WHERE name = ? AND target_role = ?",
+                           (data["name"], data["target_role"])).fetchone()
+        if row:
+            sets = ", ".join(f"{k} = ?" for k in data)
+            conn.execute(f"UPDATE projects SET {sets}, updated_at = ? WHERE id = ?", [*data.values(), now, row[0]])
+            return row[0], True
+        cols = ", ".join(data)
+        cur = conn.execute(f"INSERT INTO projects ({cols}, created_at, updated_at) VALUES ({', '.join('?' * len(data))}, ?, ?)",
+                           [*data.values(), now, now])
+        return cur.lastrowid, False
+
+
+def list_projects(target_role: str | None = None) -> list[dict]:
+    sql = "SELECT * FROM projects" + (" WHERE target_role = ?" if target_role else "") + " ORDER BY updated_at DESC"
+    with connect() as conn:
+        return [dict(r) for r in conn.execute(sql, (target_role,) if target_role else ())]
+
+
+def delete_project(project_id: int) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM projects WHERE id = ?", (int(project_id),))
+
+
+def save_strengths(target_role: str, items: list[str]) -> None:
+    text = "\n".join(s.strip() for s in items if s.strip())
+    with connect() as conn:
+        conn.execute("INSERT INTO strengths (target_role, items, updated_at) VALUES (?, ?, ?)"
+                     " ON CONFLICT(target_role) DO UPDATE SET items = excluded.items, updated_at = excluded.updated_at",
+                     (target_role, text, _now()))
+
+
+def list_strengths() -> dict[str, list[str]]:
+    with connect() as conn:
+        return {r["target_role"]: [x for x in r["items"].splitlines() if x.strip()]
+                for r in conn.execute("SELECT * FROM strengths ORDER BY target_role")}
+
+
+# ---------- 组装简历：个人信息 / 教育 / 工作经历 ----------
+
+PROFILE_FIELDS = {"name": "姓名", "headline": "求职意向", "phone": "电话", "email": "邮箱",
+                  "wechat": "微信", "github": "GitHub", "city": "现居地"}
+EDU_FIELDS = ("school", "degree", "major", "start_date", "end_date", "note")
+WORK_FIELDS = ("company", "title", "start_date", "end_date", "bullets")
+
+
+def get_profile() -> dict[str, str]:
+    with connect() as conn:
+        saved = {r[0]: r[1] for r in conn.execute("SELECT key, value FROM profile")}
+    return {k: saved.get(k, "") or "" for k in PROFILE_FIELDS}
+
+
+def save_profile(data: dict) -> None:
+    rows = [(k, str(data.get(k) or "").strip()) for k in PROFILE_FIELDS]
+    with connect() as conn:
+        conn.executemany("INSERT INTO profile (key, value) VALUES (?, ?)"
+                         " ON CONFLICT(key) DO UPDATE SET value = excluded.value", rows)
+
+
+def _list(table: str) -> list[dict]:
+    with connect() as conn:
+        return [dict(r) for r in conn.execute(f"SELECT * FROM {table} ORDER BY sort, id")]
+
+
+def _replace(table: str, fields: tuple[str, ...], key: str, rows: list[dict]) -> None:
+    """整表替换（界面上是整体编辑的），key 列为空的行跳过"""
+    clean = [[str(r.get(f) or "").strip() for f in fields] + [i] for i, r in enumerate(rows)
+             if str(r.get(key) or "").strip()]
+    with connect() as conn:
+        conn.execute(f"DELETE FROM {table}")
+        conn.executemany(f"INSERT INTO {table} ({', '.join(fields)}, sort) VALUES ({', '.join('?' * (len(fields) + 1))})",
+                         clean)
+
+
+def list_education() -> list[dict]:
+    return _list("education")
+
+
+def save_education(rows: list[dict]) -> None:
+    _replace("education", EDU_FIELDS, "school", rows)
+
+
+def list_work() -> list[dict]:
+    return _list("work_experience")
+
+
+def save_work(rows: list[dict]) -> None:
+    _replace("work_experience", WORK_FIELDS, "company", rows)
 
 
 def resume_versions() -> list[str]:

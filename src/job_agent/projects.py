@@ -1,0 +1,442 @@
+"""项目文件夹 → 简历「项目经历」「核心优势」：扫描交付物、按后缀推断技能、推断公司、
+抽取文件摘要、拼 prompt 调模型、项目库导出 Markdown、解析以前存的 resumes/*.md。"""
+from __future__ import annotations
+
+import json
+import re
+import zipfile
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+
+import pandas as pd
+
+from . import llm
+from .db import DATA_DIR, RESUME_DIR
+
+# ---------- 后缀 → 技能（可在界面里改，改动存到 data/skill_map.json） ----------
+
+DEFAULT_SKILL_MAP = {
+    ".py": "Python", ".ipynb": "Jupyter", ".sql": "SQL", ".r": "R", ".rmd": "R",
+    ".xlsx": "Excel", ".xlsm": "Excel", ".xls": "Excel", ".csv": "数据文件",
+    ".pbix": "Power BI", ".twb": "Tableau", ".twbx": "Tableau",
+    ".docx": "文档撰写", ".doc": "文档撰写", ".pdf": "文档/报告", ".md": "文档撰写", ".txt": "文本",
+    ".pptx": "汇报演示", ".ppt": "汇报演示",
+    ".js": "JavaScript", ".ts": "TypeScript", ".java": "Java", ".go": "Go", ".sh": "Shell",
+    ".yaml": "配置/部署", ".yml": "配置/部署", ".json": "JSON 数据/配置",
+    ".prompt": "Prompt 工程", ".jsonl": "数据集/评测集",
+}
+SKILL_MAP_PATH = DATA_DIR / "skill_map.json"
+
+TEXT_EXTS = {".py", ".sql", ".md", ".txt", ".r", ".rmd", ".js", ".ts", ".java", ".go", ".sh",
+             ".yaml", ".yml", ".prompt", ".json", ".jsonl"}
+READABLE_EXTS = TEXT_EXTS | {".xlsx", ".xlsm", ".csv", ".ipynb", ".docx", ".pptx", ".pdf"}
+SKIP_DIRS = {".git", ".svn", "__pycache__", "node_modules", ".venv", "venv", ".idea", ".vscode",
+             ".ipynb_checkpoints", "$recycle.bin"}
+MAX_FILES = 3000
+
+
+def load_skill_map() -> dict[str, str]:
+    m = dict(DEFAULT_SKILL_MAP)
+    if SKILL_MAP_PATH.exists():
+        try:
+            m = {k.lower(): v for k, v in json.loads(SKILL_MAP_PATH.read_text("utf-8")).items()}
+        except (ValueError, OSError):
+            pass
+    return m
+
+
+def save_skill_map(m: dict[str, str]) -> None:
+    SKILL_MAP_PATH.parent.mkdir(parents=True, exist_ok=True)
+    clean = {}
+    for k, v in m.items():
+        k = str(k or "").strip().lower()
+        v = str(v or "").strip()
+        if k and v:
+            clean[k if k.startswith(".") else "." + k] = v
+    SKILL_MAP_PATH.write_text(json.dumps(clean, ensure_ascii=False, indent=2), "utf-8")
+
+
+# ---------- 扫描 ----------
+
+def scan(folder: str | Path, skill_map: dict[str, str] | None = None) -> pd.DataFrame:
+    """列出文件夹里的交付物文件（跳过隐藏文件、临时文件、.git 等）"""
+    root = Path(folder).expanduser()
+    if not root.is_dir():
+        raise FileNotFoundError(f"找不到文件夹：{root}")
+    skill_map = skill_map or load_skill_map()
+    rows = []
+    for p in root.rglob("*"):
+        rel = p.relative_to(root)
+        if any(part.startswith(".") or part.lower() in SKIP_DIRS for part in rel.parts[:-1]):
+            continue
+        if not p.is_file() or p.name.startswith((".", "~$")):
+            continue
+        ext = p.suffix.lower()
+        st_ = p.stat()
+        rows.append({
+            "path": rel.as_posix(),
+            "folder": rel.parts[0] if len(rel.parts) > 1 else "（根目录）",
+            "ext": ext or "（无后缀）",
+            "skill": skill_map.get(ext, ""),
+            "size_kb": round(st_.st_size / 1024, 1),
+            "modified": datetime.fromtimestamp(st_.st_mtime).date().isoformat(),
+            "readable": ext in READABLE_EXTS,
+        })
+        if len(rows) >= MAX_FILES:
+            break
+    return pd.DataFrame(rows, columns=["path", "folder", "ext", "skill", "size_kb", "modified", "readable"])
+
+
+def stats(files: pd.DataFrame) -> dict:
+    """文件太多时给模型看的汇总：按技能、后缀、子文件夹计数，时间范围"""
+    if files.empty:
+        return {"total": 0}
+    return {
+        "total": len(files),
+        "by_skill": files[files["skill"] != ""]["skill"].value_counts().to_dict(),
+        "by_ext": files["ext"].value_counts().head(15).to_dict(),
+        "by_folder": files["folder"].value_counts().head(15).to_dict(),
+        "date_range": (files["modified"].min(), files["modified"].max()),
+    }
+
+
+# ---------- 推断公司 ----------
+
+_SPLIT = re.compile(r"[\s_\-—.、,，()（）\[\]【】{}+&@#]+")
+_COMPANY_RE = re.compile(r"[一-龥A-Za-z]{2,12}?(?:公司|集团|银行|科技|股份|证券|保险|有限)")
+_GENERIC = {
+    "数据", "分析", "报告", "项目", "最终", "最终版", "终版", "初稿", "修改", "修订", "汇总", "明细", "模板",
+    "副本", "备份", "新建", "文件夹", "文档", "附件", "资料", "会议", "纪要", "周报", "月报", "日报", "年度",
+    "final", "draft", "copy", "backup", "new", "test", "data", "report", "output", "input", "src", "docs",
+    "sql", "code", "notebook", "readme", "tmp", "temp", "old", "archive", "result", "results",
+}
+
+
+def _tokens(text: str) -> set[str]:
+    out = set(_COMPANY_RE.findall(text))
+    for t in _SPLIT.split(text):
+        t = t.strip()
+        if len(t) < 2 or t.lower() in _GENERIC or re.fullmatch(r"[vV]?\d+[\d.]*", t):
+            continue
+        if re.search(r"\d{4}", t) and not re.search(r"[A-Za-z一-龥]{2}", t):
+            continue
+        out.add(t)
+    return out
+
+
+def infer_company(folder: str | Path, files: pd.DataFrame) -> tuple[str, float]:
+    """从文件夹名和文件路径里找出现最多的名称。覆盖一半以上文件（或就是文件夹名里的公司字样）才算推断出来。
+    返回 (名称, 覆盖比例)；推不出来返回 ("", 0)。"""
+    if files.empty:
+        return "", 0.0
+    df = Counter()
+    for path in files["path"]:
+        df.update(_tokens(Path(path).with_suffix("").as_posix().replace("/", " ")))
+    root_name = Path(folder).name
+    n = len(files)
+    best, share = "", 0.0
+    for tok, c in df.most_common(30):
+        s = c / n
+        if s > share:
+            best, share = tok, s
+    root_companies = _COMPANY_RE.findall(root_name)
+    if share < 0.5 and root_companies:
+        return root_companies[0], 1.0
+    return (best, share) if share >= 0.5 else ("", 0.0)
+
+
+# ---------- 抽取文件摘要 ----------
+
+def _clip(s: str, n: int) -> str:
+    s = re.sub(r"\n\s*\n+", "\n", s).strip()
+    return s if len(s) <= n else s[:n] + "…"
+
+
+def _read_text(p: Path, limit: int = 200_000) -> str:
+    raw = p.read_bytes()[:limit]
+    for enc in ("utf-8", "gbk"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="ignore")
+
+
+def _xml_text(z: zipfile.ZipFile, names: list[str]) -> str:
+    parts = []
+    for name in names:
+        xml = z.read(name).decode("utf-8", errors="ignore")
+        xml = re.sub(r"</w:p>|</a:p>", "\n", xml)
+        parts.append(re.sub(r"<[^>]+>", "", xml))
+    return "\n".join(parts)
+
+
+def summarize_file(p: Path, n: int = 500) -> str:
+    """读得了的文件抽一段摘要；读不了返回空字符串"""
+    ext = p.suffix.lower()
+    try:
+        if ext == ".py":
+            src = _read_text(p)
+            doc = re.match(r'\s*(?:"""|\'\'\')(.*?)(?:"""|\'\'\')', src, re.S)
+            imports = sorted(set(re.findall(r"^\s*(?:from|import)\s+([\w.]+)", src, re.M)))
+            defs = re.findall(r"^\s*(?:async\s+)?(?:def|class)\s+(\w+)", src, re.M)
+            comments = re.findall(r"^\s*#\s*(.+)", src, re.M)[:5]
+            return _clip(f"说明：{doc.group(1).strip() if doc else ''}\n导入：{', '.join(imports[:15])}\n"
+                         f"函数/类：{', '.join(defs[:20])}\n注释：{'; '.join(comments)}", n)
+        if ext == ".sql":
+            src = _read_text(p)
+            tables = sorted(set(re.findall(r"\b(?:from|join|into|table)\s+([\w.\"`\[\]]+)", src, re.I)))
+            comments = re.findall(r"--\s*(.+)", src)[:5]
+            funcs = sorted({f.upper() for f in re.findall(
+                r"\b(row_number|rank|dense_rank|lag|lead|sum|count|avg|case|window|partition by|with)\b", src, re.I)})
+            return _clip(f"涉及表：{', '.join(tables[:15])}\n用到：{', '.join(funcs)}\n注释：{'; '.join(comments)}", n)
+        if ext == ".ipynb":
+            nb = json.loads(_read_text(p, 2_000_000))
+            md, imports = [], set()
+            for cell in nb.get("cells", []):
+                src = "".join(cell.get("source", []))
+                if cell.get("cell_type") == "markdown":
+                    md.append(src)
+                else:
+                    imports |= set(re.findall(r"^\s*(?:from|import)\s+([\w.]+)", src, re.M))
+            return _clip(f"导入：{', '.join(sorted(imports)[:15])}\n笔记：{' '.join(md)}", n)
+        if ext in {".xlsx", ".xlsm"}:
+            import openpyxl
+            wb = openpyxl.load_workbook(p, read_only=True, data_only=True)
+            parts = []
+            for ws in wb.worksheets[:6]:
+                header = []
+                for row in ws.iter_rows(max_row=5, values_only=True):
+                    header = [str(v) for v in row if v not in (None, "")]
+                    if len(header) >= 2:
+                        break
+                parts.append(f"[{ws.title}] {', '.join(header[:15])}")
+            wb.close()
+            return _clip("工作表/表头：" + " ".join(parts), n)
+        if ext == ".csv":
+            first = _read_text(p, 4096).splitlines()[:1]
+            return _clip("表头：" + (first[0] if first else ""), n)
+        if ext == ".docx":
+            with zipfile.ZipFile(p) as z:
+                return _clip(_xml_text(z, ["word/document.xml"]), n)
+        if ext == ".pptx":
+            with zipfile.ZipFile(p) as z:
+                slides = sorted((x for x in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", x)),
+                                key=lambda x: int(re.search(r"\d+", x.rsplit("/", 1)[1]).group()))
+                return _clip(_xml_text(z, slides[:10]), n)
+        if ext == ".pdf":
+            from pypdf import PdfReader
+            reader = PdfReader(p)
+            return _clip("\n".join((pg.extract_text() or "") for pg in reader.pages[:3]), n)
+        if ext in TEXT_EXTS:
+            return _clip(_read_text(p, 20_000), n)
+    except Exception:  # noqa: BLE001  读坏文件就当读不了
+        return ""
+    return ""
+
+
+# ---------- 生成 ----------
+
+ROLE_GUIDE = {
+    "数据分析师": (
+        "突出：业务问题 → 数据获取与清洗（SQL / Python pandas / Excel）→ 分析方法（指标体系、对比、漏斗、"
+        "A/B 实验、归因）→ 可视化与汇报（Tableau / Power BI / PPT）→ 业务结论或推动的动作。"
+        "动词用「搭建、梳理、分析、定位、输出、推动」这类。核心优势侧重数据工具、指标与业务理解、汇报表达。"),
+    "AI 应用工程师": (
+        "突出：要解决的场景 → 大模型 API 调用 / Prompt 设计 / RAG / Agent 与工具调用 / 数据处理 → "
+        "效果评测与迭代 → 做成可用的脚本、服务或产品。动词用「设计、实现、封装、接入、评测、优化」这类。"
+        "核心优势侧重工程实现、LLM 应用能力、把模型能力落地。没有 AI 相关文件时，不要硬套 AI 词汇，"
+        "而是写可迁移的编程、自动化、数据处理能力。"),
+}
+
+GEN_PROMPT = """你是严谨的简历顾问。请根据「用户确认是自己做的文件」和「用户的职责说明」，为目标岗位写简历里的项目经历和核心优势。
+
+## 硬性规则
+1. 只能依据下面列出的文件和用户说明，不要编造没出现的工具、项目、职责或成果。
+2. 职责范围以用户说明为准：用户说自己是执行者 / 只负责一部分，就写「参与」「负责其中 X 部分」，不要写成主导、牵头、带队。
+3. 不要编造数字。需要量化但材料里没有的，用「[待补充：xxx]」占位，让用户自己填。
+4. 每条经历用「动作 + 方法/工具 + 产出」的写法，一条一句，不超过 60 字。
+5. 用简体中文。
+
+## 目标岗位：{role}
+{role_guide}
+
+## 基本信息
+- 项目文件夹：{folder_name}
+- 公司（推断/用户填写）：{company}
+- 文件时间范围：{date_range}
+
+## 用户的职责说明
+{notes}
+
+## 文件统计（仅用户确认的文件）
+{stats}
+
+## 文件摘要（按子文件夹分组；「说明」是用户对该文件的补充）
+{files}
+
+## 输出
+只输出一个 JSON，不要其他文字：
+{{"projects": [{{"name": "项目名（按内容概括，可按子文件夹/主题拆成 1-4 个项目）", "company": "公司，不确定留空",
+  "period": "时间段，如 2024.03 - 2024.08，按文件时间推断", "role": "在项目中的角色，按用户说明写",
+  "bullets": ["3-5 条经历"]}}],
+ "strengths": ["3-5 条核心优势，每条先给一个短标签再展开，如「SQL 取数与清洗：……」"],
+ "skills": ["技能关键词"],
+ "questions": ["为了把简历写得更具体，还需要用户补充的信息，2-4 条"]}}"""
+
+
+def build_prompt(folder: str | Path, files: pd.DataFrame, role: str, company: str, notes: str,
+                 budget: int = 12_000) -> tuple[str, dict]:
+    """files 是用户确认过的文件（带 note 列）。返回 (prompt, 用量信息)。
+    摘要总长受 budget 控制：先给可读且有说明/较大的文件写摘要，剩下的只列文件名，再多就只给计数。"""
+    root = Path(folder)
+    st_ = stats(files)
+    files = files.copy()
+    files["note"] = files["note"].fillna("").astype(str).str.strip() if "note" in files else ""
+    files["prio"] = (files["note"] != "").astype(int) * 2 + files["readable"].astype(int)
+    files = files.sort_values(["prio", "size_kb"], ascending=False)
+
+    per_file = 500 if len(files) <= 20 else 300 if len(files) <= 50 else 160
+    used, summarized, listed = 0, 0, 0
+    lines: dict[str, list[str]] = {}
+    for r in files.itertuples():
+        head = f"- {r.path}（{r.skill or r.ext}）" + (f" 说明：{r.note}" if r.note else "")
+        body = ""
+        if r.readable and used < budget * 0.75:
+            body = summarize_file(root / r.path, per_file)
+            if body:
+                summarized += 1
+                body = "\n  " + body.replace("\n", "\n  ")
+        line = head + body
+        if used + len(line) > budget:
+            continue
+        used += len(line)
+        listed += 1
+        lines.setdefault(r.folder, []).append(line)
+    omitted = len(files) - listed
+    text = "\n".join(f"### {folder_}\n" + "\n".join(ls) for folder_, ls in lines.items())
+    if omitted:
+        text += f"\n（另有 {omitted} 个文件因篇幅省略，见上面的统计）"
+
+    stat_text = (f"共 {st_['total']} 个文件；按技能：{st_.get('by_skill', {})}；按后缀：{st_.get('by_ext', {})}；"
+                 f"按子文件夹：{st_.get('by_folder', {})}")
+    dr = st_.get("date_range")
+    prompt = GEN_PROMPT.format(
+        role=role, role_guide=ROLE_GUIDE.get(role, ""), folder_name=root.name, company=company or "（未知）",
+        date_range=f"{dr[0]} ~ {dr[1]}" if dr else "未知", notes=notes.strip() or "（用户没有填写，按执行者的口吻保守地写）",
+        stats=stat_text, files=text or "（无）")
+    return prompt, {"files": len(files), "summarized": summarized, "listed": listed, "omitted": omitted,
+                    "chars": len(prompt)}
+
+
+def generate(prompt: str, thinking: bool = False) -> dict:
+    out = llm.chat([{"role": "user", "content": prompt}], temperature=0.4, thinking=thinking)
+    data = llm.parse_json(out)
+    projects = []
+    for p in data.get("projects") or []:
+        if isinstance(p, dict):
+            projects.append({k: str(p.get(k, "") or "") for k in ("name", "company", "period", "role")}
+                            | {"bullets": [str(b) for b in p.get("bullets") or []]})
+    return {
+        "projects": projects,
+        "strengths": [str(x) for x in data.get("strengths") or []],
+        "skills": [str(x) for x in data.get("skills") or []],
+        "questions": [str(x) for x in data.get("questions") or []],
+    }
+
+
+# ---------- Markdown 导出 / 旧的简历版本 ----------
+
+def project_markdown(p: dict) -> list[str]:
+    """一个项目（项目库的一行，bullets 是一行一条的文本或列表）→ Markdown 行"""
+    meta = "｜".join(x for x in (p.get("company") or "个人项目", p.get("role"), p.get("period")) if x)
+    bullets = p.get("bullets") or []
+    if isinstance(bullets, str):
+        bullets = bullets.splitlines()
+    return [f"### {p.get('name') or '项目'}｜{meta}", "", *[f"- {b.strip()}" for b in bullets if b.strip()], ""]
+
+
+def library_markdown(items: list[dict], strengths: dict[str, list[str]] | None = None,
+                     title: str = "项目库") -> str:
+    """项目库导出：按目标岗位分组，先核心优势再项目经历"""
+    lines = [f"# {title}", "", f"> 导出于 {datetime.now():%Y-%m-%d}", ""]
+    strengths = strengths or {}
+    roles = list(dict.fromkeys([*(p["target_role"] for p in items), *strengths]))
+    for role in roles:
+        ps = [p for p in items if p["target_role"] == role]
+        lines += [f"## {role}", ""]
+        if strengths.get(role):
+            lines += ["**核心优势**", "", *[f"- {s}" for s in strengths[role]], ""]
+        for p in ps:
+            lines += project_markdown(p)
+    return "\n".join(lines).rstrip() + "\n"
+
+
+_ROLE_WORDS = re.compile(r"负责|执行|参与|成员|主导|牵头|开发|分析师|工程师|实习|助理|经理|角色")
+
+
+def _parse_project_heading(heading: str) -> dict:
+    """'项目名｜公司｜角色｜时间'（空的部分在生成时被省略）→ 各字段。
+    时间按含 4 位年份识别；只剩一段时，像角色就当角色，否则当公司。"""
+    parts = [x.strip() for x in re.split(r"[｜|]", heading) if x.strip()]
+    name = parts[0] if parts else "项目"
+    rest = parts[1:]
+    period = next((x for x in reversed(rest) if re.search(r"\d{4}", x)), "")
+    rest = [x for x in rest if x != period]
+    company = role = ""
+    if len(rest) >= 2:
+        company, role = rest[0], "｜".join(rest[1:])
+    elif rest:
+        if _ROLE_WORDS.search(rest[0]):
+            role = rest[0]
+        else:
+            company = rest[0]
+    return {"name": name, "company": company, "role": role, "period": period}
+
+
+def split_markdown(text: str) -> list[dict]:
+    """把简历版本的 Markdown 切成块，方便页面上把项目经历做成折叠列表：
+    [{"kind": "md", "text": ...}, {"kind": "projects", "title": "## 项目经历", "items": [{name, company, role, period, body}]}]
+    只认 '## 项目经历' 下面的 '### ' 小节，其他内容原样返回。"""
+    blocks: list[dict] = []
+    sections = re.split(r"(?m)^(?=## )", text)
+    for sec in sections:
+        if not re.match(r"## +项目经历", sec):
+            if sec.strip():
+                blocks.append({"kind": "md", "text": sec})
+            continue
+        title, _, body = sec.partition("\n")
+        chunks = re.split(r"(?m)^### +", body)
+        intro, items = chunks[0], []
+        for ch in chunks[1:]:
+            heading, _, content = ch.partition("\n")
+            items.append(_parse_project_heading(heading) | {"body": content.strip()})
+        blocks.append({"kind": "projects", "title": title.strip(), "intro": intro.strip(), "items": items})
+    return blocks
+
+
+def safe_name(name: str) -> str:
+    name = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", name).strip(" ._")
+    return name[:60] or "项目"
+
+
+def old_projects() -> list[dict]:
+    """以前存成 resumes/*.md 的版本里的项目，逐条拆出来（项目库风格展示、可导入项目库）"""
+    out = []
+    for path in list_versions():
+        text = path.read_text("utf-8")
+        m = re.search(r"目标岗位：\s*([^\s　·]+(?: [^\s　·]+)?)", text)
+        target = m.group(1).strip() if m else ""
+        for block in split_markdown(text):
+            for item in block.get("items", []):
+                bullets = [re.sub(r"^[-*•]\s*", "", x).strip() for x in item["body"].splitlines() if x.strip()]
+                out.append(item | {"bullets": "\n".join(bullets), "target_role": target, "source": path.name})
+    return out
+
+
+def list_versions() -> list[Path]:
+    """以前存成 resumes/*.md 的简历版本（只读展示，不再新建）"""
+    if not RESUME_DIR.exists():
+        return []
+    return sorted(RESUME_DIR.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
