@@ -81,7 +81,8 @@ data/                 数据库（不进 git）
 
 ## 已完成：AI 模拟面试（views/mock_*.py + src/job_agent/interview.py）
 
-- 输入：从投递记录选（带出公司、岗位、JD 原文，没有 JD 就用备注）或直接粘贴 JD；简历从「项目库 + 工作经历」、`resumes/*.md` 或粘贴文本里选
+- 输入：默认要用户上传投递公司的 JD（截图走 `llm.extract_jd_images()`，PDF/Word/文本先 `interview.file_text()` 转文本再 `llm.extract_jd()`，见 `read_jd_upload()`）和简历（PDF/Word/MD/文本，本地转文本，不调模型）；JD 和简历都有才能开始。备选：从投递记录选 JD、项目库 + 工作经历 / `resumes/*.md` / 粘贴
+- 面试官的公司身份 = JD 里的公司（`system_prompt(..., target_company)`）；人设只是「面试逻辑参照」，prompt 要求不说出参照里的公司名，面试页标题也不显示人设名
 - 面试官人设字段：公司类型和业务、面试官角色、考察重点、题型和轮次结构（一行一个环节）、追问风格、补充（真实面试题 / 面试官风格）、评分维度和权重；`system_prompt()` 用这些拼出来
 - 通用人设（不带公司名）在 `interview.BUILTIN_PERSONAS`；带公司名的只存在本地 `data/interview_personas.json`（路径跟着 `JOB_AGENT_DB` 的文件夹走，测试不会写到 data/）
 - 对话：面试官每条消息开头写「【环节 N/总数 · 名称】」，页面据此显示当前环节；一次一个问题、含糊/没数字/没讲清个人职责就追问。规则除了写在 system prompt 里，每轮还在对话末尾追加一条 `TURN_REMINDER`（只放 system prompt 里模型经常一次问三个问题）。收尾时输出 `END_MARK`（【面试结束】）

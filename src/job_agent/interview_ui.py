@@ -28,7 +28,7 @@ def start(persona: dict, jd: str, resume: str, company: str, position: str, app_
     persona = {k: v for k, v in persona.items() if k != "local"}
     mock = {"persona": persona, "jd": jd, "resume": resume, "company": company, "position": position,
             "app_id": app_id, "thinking": thinking, "messages": [], "result": None}
-    mock["system"] = interview.system_prompt(persona, jd, resume, position)
+    mock["system"] = interview.system_prompt(persona, jd, resume, position, company)
     mock["id"] = db.save_mock({"app_id": app_id, "company": company, "position": position,
                                "persona_name": persona["name"], "persona": json.dumps(persona, ensure_ascii=False),
                                "jd_text": jd, "resume_text": resume, "messages": "[]"})
@@ -43,7 +43,7 @@ def resume_record(rec: dict) -> None:
             "company": rec["company"], "position": rec["position"], "app_id": rec["app_id"], "thinking": False,
             "messages": json.loads(rec["messages"] or "[]"),
             "result": json.loads(rec["result"]) if rec["result"] else None}
-    mock["system"] = interview.system_prompt(persona, mock["jd"], mock["resume"], mock["position"])
+    mock["system"] = interview.system_prompt(persona, mock["jd"], mock["resume"], mock["position"], mock["company"])
     ss["mock"] = mock
 
 
@@ -155,11 +155,48 @@ def _seed(key: str, value):
     return key
 
 
+def _read_jd(files) -> None:
+    try:
+        info = interview.read_jd_upload([(f.name, f.getvalue()) for f in files])
+    except Exception as e:  # noqa: BLE001
+        ss["mi_up_err"] = f"识别失败：{e}"
+        return
+    ss.pop("mi_up_err", None)
+    ss.update(mi_up_company=info["company"], mi_up_position=info["position"], mi_up_jd=info["jd_text"])
+    apps = applications()
+    match = apps[apps["company"].str.strip() == info["company"].strip()] if info["company"] and not apps.empty else apps.iloc[:0]
+    ss["mi_up_app"] = app_label(match.iloc[0]) if not match.empty else "不关联"
+
+
+def _upload_jd() -> tuple[str, str, str, int | None]:
+    files = st.file_uploader("上传投递公司的 JD（截图可多张，或 PDF / Word / 文本）", accept_multiple_files=True,
+                             type=["png", "jpg", "jpeg", "webp", "pdf", "docx", "txt", "md"], key="jd_files")
+    if st.button("🔍 识别 JD", disabled=not files):
+        with st.spinner("正在识别 JD…（截图要多等一会儿）"):
+            _read_jd(files)
+    if ss.get("mi_up_err"):
+        st.error(ss["mi_up_err"])
+    c1, c2 = st.columns(2)
+    company = c1.text_input("公司", key=_seed("mi_up_company", ""), placeholder="识别后自动填，可以改")
+    position = c2.text_input("岗位", key=_seed("mi_up_position", ""), placeholder="识别后自动填，可以改")
+    jd = st.text_area("JD 原文（识别结果，可以改错字）", height=180, key=_seed("mi_up_jd", ""))
+    apps = applications()
+    app_id = None
+    if not apps.empty:
+        opts = {"不关联": None, **{app_label(r): int(r["id"]) for r in apps.to_dict("records")}}
+        if ss.get("mi_up_app") not in opts:
+            ss["mi_up_app"] = "不关联"
+        app_id = opts[st.selectbox("关联到投递记录（可选，方便在面试记录里复盘）", list(opts), key="mi_up_app")]
+    return jd.strip(), company.strip(), position.strip(), app_id
+
+
 def setup_jd() -> tuple[str, str, str, int | None]:
     """返回 (JD, 公司, 岗位, app_id)"""
     apps = applications()
-    src = st.segmented_control("JD 从哪来", ["从投递记录选", "直接粘贴"],
-                               key=_seed("mi_jd_src", "直接粘贴" if apps.empty else "从投递记录选")) or "直接粘贴"
+    src = st.segmented_control("JD 从哪来", ["上传 JD", "从投递记录选", "直接粘贴"],
+                               key=_seed("mi_jd_src", "上传 JD")) or "上传 JD"
+    if src == "上传 JD":
+        return _upload_jd()
     if src == "从投递记录选":
         if apps.empty:
             st.caption("还没有投递记录，先去「投递管理」添加，或者直接粘贴 JD。")
@@ -180,8 +217,22 @@ def setup_jd() -> tuple[str, str, str, int | None]:
 
 
 def setup_resume() -> str:
-    src = st.segmented_control("简历从哪来", ["项目库 + 工作经历", "简历文件（.md）", "直接粘贴"],
-                               key=_seed("mi_res_src", "项目库 + 工作经历")) or "直接粘贴"
+    src = st.segmented_control("简历从哪来", ["上传简历", "项目库 + 工作经历", "简历文件（.md）", "直接粘贴"],
+                               key=_seed("mi_res_src", "上传简历")) or "上传简历"
+    if src == "上传简历":
+        f = st.file_uploader("上传简历（PDF / Word / Markdown / 文本）", type=["pdf", "docx", "md", "txt"],
+                             key="resume_file")
+        if not f:
+            return ""
+        try:
+            text = interview.file_text(f.name, f.getvalue())
+        except Exception as e:  # noqa: BLE001
+            st.error(f"读不了这个文件：{e}")
+            return ""
+        if not text:
+            st.warning("没从文件里读到文字（可能是扫描版 PDF），请换成 Word 或直接粘贴。")
+        key = f"mi_res_up_{f.file_id}"
+        return st.text_area("简历内容（从文件里读出来的，可以改）", height=200, key=_seed(key, text)).strip()
     if src == "项目库 + 工作经历":
         lib = db.list_projects()
         works = db.list_work()

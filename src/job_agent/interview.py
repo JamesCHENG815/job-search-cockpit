@@ -168,9 +168,14 @@ def clean_scoring(rows: list[dict]) -> list[dict]:
 SYSTEM_TEMPLATE = """你在扮演一位真实的面试官，正在对候选人做一场模拟面试。全程留在角色里，不要说自己是 AI。
 
 ## 你是谁
-- 公司类型和业务：{company}
+- 你代表的公司：{target}。自我介绍时只说你是这家公司的面试官（职位见下面「你的角色」），公司名只能用这一个。
 - 你的角色：{interviewer}
 - 本次面试的岗位：{position}
+
+## 面试逻辑参照
+下面这类公司的面试官怎么出题、怎么追问、怎么打分，你就照着做。这一节只决定面试方式，
+里面提到的公司名不要说出来，也不要说自己是那家公司的面试官。
+- 参照的公司类型和业务：{company}
 
 ## 考察重点
 {focus}
@@ -200,10 +205,12 @@ SYSTEM_TEMPLATE = """你在扮演一位真实的面试官，正在对候选人�
 """
 
 
-def system_prompt(persona: dict, jd: str, resume: str, position: str = "") -> str:
+def system_prompt(persona: dict, jd: str, resume: str, position: str = "", target_company: str = "") -> str:
+    """target_company：候选人投递的公司（来自上传的 JD 或投递记录），面试官以这家公司的身份面试"""
     steps = [s for s in (persona.get("structure") or "").splitlines() if s.strip()]
     extra = (persona.get("extra") or "").strip()
     return SYSTEM_TEMPLATE.format(
+        target=target_company or "JD 里的这家公司（JD 没写公司名就说「我们公司」）",
         company=persona.get("company") or "（未填写）",
         interviewer=persona.get("interviewer") or "业务面面试官",
         position=position or persona.get("target_role") or "（见 JD）",
@@ -262,6 +269,7 @@ EVAL_PROMPT = """你是这场面试的面试官，现在面试结束了，请按
 {transcript}
 
 ## 要求
+- 「面试官人设」只是面试方式的参照，评价里不要提到参照里的公司名；说到公司就用 JD 里的公司。
 - 只依据面试记录里候选人实际说的内容打分；没有考察到的维度 score 填 null，理由写「本场没有考察到」。
 - 理由要具体，引用候选人的原话或要点。
 - 回答示范要能直接拿去用：只基于候选人原来说过的经历和事实改写，补上结构、个人职责和 so what。
@@ -315,6 +323,48 @@ def weighted_total(dims: list[dict]) -> float | None:
 def step_label(reply: str) -> str:
     m = re.search(r"【环节\s*(\d+)\s*/\s*(\d+)\s*·?\s*([^】]*)】", reply)
     return f"{m.group(1)}/{m.group(2)} {m.group(3).strip()}" if m else ""
+
+
+def file_text(name: str, data: bytes, max_pages: int = 6) -> str:
+    """上传的 JD / 简历文件转文本：.pdf（前几页）、.docx、.md / .txt"""
+    import io
+    import zipfile
+
+    ext = name.lower().rsplit(".", 1)[-1]
+    if ext == "pdf":
+        from pypdf import PdfReader
+        return "\n".join((pg.extract_text() or "") for pg in PdfReader(io.BytesIO(data)).pages[:max_pages]).strip()
+    if ext == "docx":
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            xml = z.read("word/document.xml").decode("utf-8", errors="ignore")
+        xml = re.sub(r"</w:p>", "\n", xml)
+        return re.sub(r"\n\s*\n+", "\n", re.sub(r"<[^>]+>", "", xml)).strip()
+    for enc in ("utf-8", "gbk"):
+        try:
+            return data.decode(enc).strip()
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="ignore").strip()
+
+
+IMAGE_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}
+
+
+def read_jd_upload(files: list[tuple[str, bytes]]) -> dict:
+    """上传的 JD（截图或文件）→ {company, position, jd_text}。截图用看图模型抄原文，文件先转文本再识别公司岗位"""
+    images = [(b, IMAGE_TYPES[n.lower().rsplit(".", 1)[-1]]) for n, b in files
+              if n.lower().rsplit(".", 1)[-1] in IMAGE_TYPES]
+    texts = [file_text(n, b) for n, b in files if n.lower().rsplit(".", 1)[-1] not in IMAGE_TYPES]
+    out = {"company": "", "position": "", "jd_text": ""}
+    if images:
+        info = llm.extract_jd_images(images)
+        out.update(company=info["company"], position=info["position"], jd_text=info["jd_text"])
+    text = "\n\n".join(t for t in [out["jd_text"], *texts] if t)
+    if texts:
+        info = llm.extract_jd(text)
+        out.update(company=out["company"] or info["company"], position=out["position"] or info["position"])
+    out["jd_text"] = text
+    return out
 
 
 def resume_from_library(work: list[dict], projects: list[dict], strengths: list[str] = ()) -> str:

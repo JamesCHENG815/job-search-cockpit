@@ -9,7 +9,7 @@ ui.setup()
 mock = ss.get("mock")
 
 if not mock:
-    ui.page_header("🎤 AI 模拟面试", "选一条投递和简历，挑一位面试官，一问一答练业务面；结束后按维度打分")
+    ui.page_header("🎤 AI 模拟面试", "上传投递公司的 JD 和你的简历，面试官以这家公司的身份按选定的面试逻辑一问一答；结束后按维度打分")
     left, right = st.columns([3, 2], gap="medium")
     with left.container(border=True):
         st.markdown("##### 1. 岗位和 JD")
@@ -18,11 +18,11 @@ if not mock:
         st.markdown("##### 2. 简历")
         resume = iu.setup_resume()
     with right.container(border=True):
-        st.markdown("##### 3. 面试官")
+        st.markdown("##### 3. 面试逻辑")
+        st.caption("决定面试官怎么出题、追问和打分；面试官的公司身份以上传的 JD 为准")
         opts = iu.persona_options()
-        name = st.selectbox("面试官人设", list(opts), key="mi_persona", help="📌 是你本地保存的人设")
+        name = st.selectbox("按哪类面试官的逻辑面试", list(opts), key="mi_persona", help="📌 是你本地保存的人设")
         p = opts[name]
-        st.caption(p["interviewer"])
         with st.expander("题型和轮次", expanded=True):
             st.markdown(p["structure"])
         with st.expander("评分维度"):
@@ -34,9 +34,9 @@ if not mock:
         st.markdown("##### 开始")
         missing = [x for x, v in (("JD", jd), ("简历", resume)) if not v]
         if missing:
-            st.caption(f":orange[没有{'和'.join(missing)}，面试官只能按岗位方向泛泛地问。]")
+            st.caption(f":orange[先上传{'和'.join(missing)}，面试官要照着 JD 和简历出题。]")
         st.caption("面试官会先自我介绍，再请你自我介绍。随时可以点「结束并评分」。")
-        if st.button("🎬 开始面试", type="primary", width="stretch"):
+        if st.button("🎬 开始面试", type="primary", width="stretch", disabled=bool(missing)):
             with st.spinner("面试官正在入场…"):
                 iu.start(p, jd, resume, company, position, app_id, thinking)
             st.rerun()
@@ -46,8 +46,8 @@ if not mock:
 title = " · ".join(x for x in (mock["company"], mock["position"]) if x) or "模拟面试"
 done = mock["result"] is not None
 step = iu.current_step(mock["messages"])
-ui.page_header(f"🎤 {title}", f"面试官：{mock['persona']['name']}" + (f" · 当前环节 {step}" if step and not done else "")
-               + (" · 已结束" if done else ""))
+sub = " · ".join(x for x in ("模拟面试", f"当前环节 {step}" if step and not done else "", "已结束" if done else "") if x)
+ui.page_header(f"🎤 {title}", sub)
 
 bar = st.columns([1.3, 1.3, 4])
 if not done:
