@@ -25,6 +25,7 @@ app.py                入口，st.navigation 分组注册页面（新模块在�
 views/dashboard.py    概览：指标卡片、接下来的面试、每日动态、面试进度、转化漏斗、按简历版本/渠道
 views/applications.py 投递管理：投递列表（筛选/编辑/导出）、新增投递（JD 截图/文字识别）、导入 Excel
 views/interviews.py   面试日程：未来 7 天时间线、记一场面试、全部面试安排
+views/mock_interview.py / mock_personas.py / mock_history.py  「面试」分组：AI 模拟面试 / 面试官人设 / 面试记录
 views/settings.py     模型设置 / 测试连接
 src/job_agent/ui.py   页面共用：ui.setup()（注入样式）、page_header()、load()（全部数据）、timeline()、norm() 等
 .streamlit/config.toml 主题（浅色/深色两套、主色、字体、圆角）
@@ -32,6 +33,8 @@ assets/logo.svg       侧边栏 logo
 src/job_agent/db.py   SQLite 存储（data/jobs.db），表 applications、interviews；环境变量 JOB_AGENT_DB 可指向测试库
 src/job_agent/excel_io.py  Excel/CSV 导入（猜列对应、转换状态/日期）和导出
 src/job_agent/llm.py  大模型统一接口：chat()、parse_json()、extract_jd()
+src/job_agent/interview.py  模拟面试：通用人设 BUILTIN_PERSONAS、本地人设（data/interview_personas.json）、system_prompt()、interviewer_reply()、evaluate()
+src/job_agent/interview_ui.py  「面试」三个页面共用：开始/继续一场、对话、评分渲染
 resumes/              简历文件，投递时可选为"简历版本"
 data/                 数据库（不进 git）
 ```
@@ -76,16 +79,19 @@ data/                 数据库（不进 git）
 - 按目标岗位（`projects.ROLE_GUIDE`：数据分析师 / AI 应用工程师）生成不同写法；可选深度思考
 - 结果在页面里改 Markdown + 预览，保存为 `resumes/<版本名>.md`（投递管理的简历版本下拉能选到），可导出 Markdown；「已保存的版本」标签页查看/导出/删除
 
+## 已完成：AI 模拟面试（views/mock_*.py + src/job_agent/interview.py）
+
+- 输入：从投递记录选（带出公司、岗位、JD 原文，没有 JD 就用备注）或直接粘贴 JD；简历从「项目库 + 工作经历」、`resumes/*.md` 或粘贴文本里选
+- 面试官人设字段：公司类型和业务、面试官角色、考察重点、题型和轮次结构（一行一个环节）、追问风格、补充（真实面试题 / 面试官风格）、评分维度和权重；`system_prompt()` 用这些拼出来
+- 通用人设（不带公司名）在 `interview.BUILTIN_PERSONAS`；带公司名的只存在本地 `data/interview_personas.json`（路径跟着 `JOB_AGENT_DB` 的文件夹走，测试不会写到 data/）
+- 对话：面试官每条消息开头写「【环节 N/总数 · 名称】」，页面据此显示当前环节；一次一个问题、含糊/没数字/没讲清个人职责就追问。规则除了写在 system prompt 里，每轮还在对话末尾追加一条 `TURN_REMINDER`（只放 system prompt 里模型经常一次问三个问题）。收尾时输出 `END_MARK`（【面试结束】）
+- 面试官对话默认 `thinking=False`（页面上可打开深度思考）；评分 `evaluate()` 开思考，要一分钟左右。评分用 JSON 返回，总分在代码里按权重加权（没考察到的维度 score=null 不计入）；回答示范要求只用候选人说过的事实，缺的用「[X]」「[如果做过：…]」占位
+- `mock_interviews` 表：对话全文、人设 JSON、JD、简历、评分 JSON、加权总分、状态（进行中/已结束），`app_id` 关联投递（ON DELETE SET NULL）；每一轮都写库，「面试记录」里能继续没面完的
+- 页面控件 key 用 `mi_` 开头，`resume_ui.keep_state()` 切页时会保住；按钮和 chat_input 不能用 `mi_` 开头（keep_state 写回按钮状态会报错）。带默认值的控件用 `interview_ui._seed()` 先写进 session_state，不传 value=
+
 ## 待开发
 
-### 1. AI 模拟面试
-
-- 面试官按目标公司业务面面试官的逻辑出题、追问、点评。具体逻辑和题型要我来提供，先留好 system prompt 的配置位置；带具体公司名的配置存在本地（如 `data/`），不进 git。
-- 输入：目标岗位的 JD（可以从投递记录里选）+ 简历版本。
-- 多轮对话（st.chat_message），面试官根据回答追问；结束后给出评分和改进建议。
-- 保存面试记录，能关联到对应的投递记录，方便复盘。
-
-### 2. 投递追踪的可选增强（还没决定要不要做）
+### 1. 投递追踪的可选增强（还没决定要不要做）
 
 - JD 和简历的匹配度分析，指出缺少的关键词
 - 每条投递的进度时间线（各环节的日期），不只是勾选框

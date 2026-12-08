@@ -18,8 +18,8 @@ PAGE_LIBRARY = "views/resume_library.py"
 PAGE_ASSEMBLE = "views/resume_assemble.py"
 PAGE_SKILLS = "views/skill_map.py"
 
-# 「生成」页里要跨页面保留的控件状态（data_editor 不能这样保，单独同步到 proj_files）
-_KEEP_PREFIXES = ("proj_", "keep_", "pn_", "pc_", "pr_", "pp_", "pb_", "ps_")
+# 「生成」页和「模拟面试」页（mi_）里要跨页面保留的控件状态（data_editor 不能这样保，单独同步到 proj_files）
+_KEEP_PREFIXES = ("proj_", "keep_", "pn_", "pc_", "pr_", "pp_", "pb_", "ps_", "mi_")
 
 
 def keep_state() -> None:

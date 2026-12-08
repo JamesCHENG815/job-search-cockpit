@@ -121,6 +121,22 @@ CREATE TABLE IF NOT EXISTS work_experience (
   bullets TEXT DEFAULT '',      -- 要点，一行一条
   sort INTEGER DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS mock_interviews (  -- AI 模拟面试记录
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  app_id INTEGER REFERENCES applications(id) ON DELETE SET NULL,  -- 关联的投递，可空
+  company TEXT DEFAULT '',
+  position TEXT DEFAULT '',
+  persona_name TEXT DEFAULT '',
+  persona TEXT DEFAULT '',      -- 当时用的面试官人设（JSON）
+  jd_text TEXT DEFAULT '',
+  resume_text TEXT DEFAULT '',
+  messages TEXT DEFAULT '[]',   -- 对话全文（JSON 列表，每条有 role、content；不含 system prompt）
+  result TEXT DEFAULT '',       -- 评分结果（JSON）
+  score REAL,                   -- 加权总分（0-100）
+  status TEXT DEFAULT '进行中', -- 进行中 / 已结束
+  created_at TEXT,
+  updated_at TEXT
+);
 """
 
 # 旧库里没有的列：(表, 列, 类型)
@@ -338,3 +354,44 @@ def resume_versions() -> list[str]:
         rows = conn.execute("SELECT DISTINCT resume_version FROM applications WHERE resume_version != ''")
         names |= {r[0] for r in rows}
     return sorted(names)
+
+
+# ---------- AI 模拟面试记录 ----------
+
+MOCK_FIELDS = {"app_id", "company", "position", "persona_name", "persona", "jd_text", "resume_text",
+               "messages", "result", "score", "status"}
+
+
+def save_mock(record: dict) -> int:
+    data = {k: v for k, v in record.items() if k in MOCK_FIELDS}
+    data["created_at"] = data["updated_at"] = _now()
+    with connect() as conn:
+        cur = conn.execute(f"INSERT INTO mock_interviews ({', '.join(data)}) VALUES ({', '.join('?' * len(data))})",
+                           list(data.values()))
+        return cur.lastrowid
+
+
+def update_mock(mock_id: int, changes: dict) -> None:
+    data = {k: v for k, v in changes.items() if k in MOCK_FIELDS}
+    if not data:
+        return
+    data["updated_at"] = _now()
+    sets = ", ".join(f"{k} = ?" for k in data)
+    with connect() as conn:
+        conn.execute(f"UPDATE mock_interviews SET {sets} WHERE id = ?", [*data.values(), int(mock_id)])
+
+
+def list_mocks() -> list[dict]:
+    with connect() as conn:
+        return [dict(r) for r in conn.execute("SELECT * FROM mock_interviews ORDER BY created_at DESC, id DESC")]
+
+
+def get_mock(mock_id: int) -> dict | None:
+    with connect() as conn:
+        r = conn.execute("SELECT * FROM mock_interviews WHERE id = ?", (int(mock_id),)).fetchone()
+        return dict(r) if r else None
+
+
+def delete_mocks(mock_ids: list[int]) -> None:
+    with connect() as conn:
+        conn.executemany("DELETE FROM mock_interviews WHERE id = ?", [(int(i),) for i in mock_ids])
