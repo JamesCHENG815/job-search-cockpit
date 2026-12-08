@@ -421,6 +421,20 @@ def safe_name(name: str) -> str:
     return name[:60] or "项目"
 
 
+def old_projects() -> list[dict]:
+    """以前存成 resumes/*.md 的版本里的项目，逐条拆出来（项目库风格展示、可导入项目库）"""
+    out = []
+    for path in list_versions():
+        text = path.read_text("utf-8")
+        m = re.search(r"目标岗位：\s*([^\s　·]+(?: [^\s　·]+)?)", text)
+        target = m.group(1).strip() if m else ""
+        for block in split_markdown(text):
+            for item in block.get("items", []):
+                bullets = [re.sub(r"^[-*•]\s*", "", x).strip() for x in item["body"].splitlines() if x.strip()]
+                out.append(item | {"bullets": "\n".join(bullets), "target_role": target, "source": path.name})
+    return out
+
+
 def list_versions() -> list[Path]:
     """以前存成 resumes/*.md 的简历版本（只读展示，不再新建）"""
     if not RESUME_DIR.exists():

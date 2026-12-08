@@ -6,7 +6,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from job_agent import db, projects, ui
+from job_agent import db, projects, resume_docx, ui
 
 ui.setup()
 ui.page_header("📝 项目 → 简历", "选一个项目文件夹，勾选你自己做的文件，按目标岗位生成项目描述和核心优势，存进项目库")
@@ -150,25 +150,122 @@ def render_library():
                             db.delete_project(p["id"])
                             st.rerun()
 
-    versions = projects.list_versions()
-    if versions:
-        with st.expander(f"以前保存的简历版本（resumes 文件夹里的 {len(versions)} 个 .md，只读）"):
-            names = {p.name: p for p in versions}
-            path = names[st.selectbox("简历版本", list(names))]
-            text = path.read_text("utf-8")
-            for block in projects.split_markdown(text):
-                if block["kind"] == "md":
-                    st.markdown(block["text"])
-                    continue
-                st.markdown(block["title"])
-                for item in block["items"]:
-                    with st.expander(project_label(item)):
-                        st.markdown(item["body"] or "（没有要点）")
-            st.download_button("导出 Markdown", text.encode("utf-8"), file_name=path.name, mime="text/markdown",
-                               key="dl_saved")
+    olds = projects.old_projects()
+    if olds:
+        with st.container(border=True):
+            st.markdown(f"###### 以前保存的项目（{len(olds)}）")
+            st.caption("来自以前存在 resumes 文件夹里的 .md，只读；点「导入项目库」后就能在「组装简历」里选。")
+            in_lib = {(p["name"], p["target_role"]) for p in items}
+            for i, p in enumerate(olds):
+                with st.expander(project_label(p), expanded=False):
+                    st.markdown("\n".join(f"- {b}" for b in p["bullets"].splitlines()) or "（没有要点）")
+                    target = p["target_role"] or ROLES[0]
+                    st.caption(f"来源：{p['source']} · 目标岗位：{target}")
+                    if (p["name"], target) in in_lib:
+                        st.caption("✅ 已在项目库里")
+                    elif st.button("导入项目库", key=f"imp_{i}"):
+                        db.save_project(p | {"target_role": target})
+                        st.toast(f"已导入：{p['name']}")
+                        st.rerun()
 
 
-tab_gen, tab_lib, tab_map = st.tabs(["🧾 生成", "📚 项目库", "🧩 后缀 → 技能"])
+def render_assemble():
+    """组装简历：个人信息 / 教育 / 工作经历存在本地数据库，项目从项目库里挑，生成 Word"""
+    st.caption("个人信息、教育和工作经历只存在本机的 data/ 数据库里（不进 git），填一次下次自动带出。")
+
+    with st.container(border=True):
+        st.markdown("##### 👤 个人信息")
+        prof = db.get_profile()
+        with st.form("profile_form", border=False):
+            cols = st.columns(4)
+            vals = {k: cols[i % 4].text_input(label + (" *" if k == "name" else ""), value=prof[k],
+                                              placeholder={"name": "张三", "headline": "数据分析师"}.get(k, ""))
+                    for i, (k, label) in enumerate(db.PROFILE_FIELDS.items())}
+            if st.form_submit_button("保存个人信息"):
+                db.save_profile(vals)
+                st.toast("个人信息已保存")
+                st.rerun()
+
+    with st.container(border=True):
+        st.markdown("##### 🎓 教育经历")
+        st.caption("可以加多行；时间写成 2019.09 这种格式。删除：选中行左侧后按 Delete。")
+        edu = pd.DataFrame(db.list_education(), columns=["school", *db.EDU_FIELDS[1:]])
+        edu_cfg = {"school": st.column_config.TextColumn("学校", required=True),
+                   "degree": st.column_config.TextColumn("学历"), "major": st.column_config.TextColumn("专业"),
+                   "start_date": st.column_config.TextColumn("开始"), "end_date": st.column_config.TextColumn("结束"),
+                   "note": st.column_config.TextColumn("说明（可选）", width="large")}
+        edu_new = st.data_editor(edu, column_config=edu_cfg, column_order=list(edu_cfg), num_rows="dynamic",
+                                 hide_index=True, width="stretch", key=f"edu_{ss.get('edu_gen', 0)}")
+        if st.button("保存教育经历"):
+            db.save_education(edu_new.to_dict("records"))
+            ss["edu_gen"] = ss.get("edu_gen", 0) + 1
+            st.toast("教育经历已保存")
+            st.rerun()
+
+    with st.container(border=True):
+        st.markdown("##### 🏢 工作经历")
+        st.caption("最后一栏是空的，填上就是新加一条；勾「删除」再保存就去掉。要点一行一条。")
+        works = db.list_work()
+        g = ss.get("work_gen", 0)
+        with st.form("work_form", border=False):
+            rows = []
+            for i, w in enumerate([*works, dict.fromkeys(db.WORK_FIELDS, "")]):
+                new = i == len(works)
+                st.markdown(f"**{'新增一条' if new else w['company']}**")
+                c = st.columns([3, 3, 1.5, 1.5, 1], vertical_alignment="bottom")
+                row = {"company": c[0].text_input("公司", w["company"], key=f"wc_{g}_{i}", placeholder="示例公司"),
+                       "title": c[1].text_input("职位", w["title"], key=f"wt_{g}_{i}"),
+                       "start_date": c[2].text_input("开始", w["start_date"], key=f"ws_{g}_{i}", placeholder="2022.07"),
+                       "end_date": c[3].text_input("结束", w["end_date"], key=f"we_{g}_{i}", placeholder="至今")}
+                drop = False if new else c[4].checkbox("删除", key=f"wd_{g}_{i}")
+                row["bullets"] = st.text_area("要点（一行一条）", w["bullets"], key=f"wb_{g}_{i}", height=90)
+                if not drop:
+                    rows.append(row)
+            if st.form_submit_button("保存工作经历"):
+                db.save_work(rows)
+                ss["work_gen"] = g + 1
+                st.toast("工作经历已保存")
+                st.rerun()
+
+    lib = db.list_projects()
+    strengths = db.list_strengths()
+    edus, works = db.list_education(), db.list_work()
+    with st.container(border=True):
+        st.markdown("##### 📄 选择放进这份简历的内容")
+        prof = db.get_profile()
+        edu_lab = {f"{e['school']} · {e['degree']} {e['major']}".strip(): e for e in edus}
+        work_lab = {f"{w['company']} · {w['title']}".strip(" ·"): w for w in works}
+        proj_lab = {f"{p['name']} · {p['company'] or '个人项目'}（{p['target_role']}）": p for p in lib}
+        a1, a2 = st.columns(2, gap="medium")
+        pick_edu = a1.multiselect("教育经历", list(edu_lab), default=list(edu_lab), placeholder="不放")
+        pick_work = a2.multiselect("工作经历", list(work_lab), default=list(work_lab), placeholder="不放")
+        pick_proj = st.multiselect("项目经历（从项目库里选，建议 2 个；按选择的先后排序）", list(proj_lab),
+                                   max_selections=4, placeholder="选项目")
+        if len(pick_proj) > 2:
+            st.caption(":orange[选了超过 2 个项目，一页可能放不下。]")
+        if not lib:
+            st.caption("项目库还是空的：先在「生成」里生成并保存项目，或在「项目库」里导入以前的项目。")
+        s1, s2 = st.columns([1, 2], gap="medium")
+        src = s1.selectbox("核心优势", ["不放", *[f"用已保存的：{r}" for r in strengths], "手填"])
+        default_s = "\n".join(strengths.get(src.removeprefix("用已保存的："), [])) if src.startswith("用已保存的") else ""
+        strengths_text = s2.text_area("核心优势（一行一条，可以改）", value=default_s, key=f"st_{src}", height=110,
+                                      disabled=src == "不放")
+        skills = st.text_input("专业技能（可选，一行写完，如：SQL、Python（pandas）、Power BI、Prompt 工程）")
+        if not prof["name"]:
+            st.warning("先在上面填写并保存姓名。")
+        if st.button("📝 生成 Word 简历", type="primary", disabled=not prof["name"]):
+            ss["resume_docx"] = resume_docx.build(
+                prof, [edu_lab[x] for x in pick_edu], [work_lab[x] for x in pick_work],
+                [proj_lab[x] for x in pick_proj], strengths_text.splitlines() if src != "不放" else [], skills)
+            st.toast("已生成，点下面的按钮下载")
+        if ss.get("resume_docx"):
+            st.download_button("⬇️ 下载简历（.docx）", ss["resume_docx"],
+                               file_name=f"{projects.safe_name(prof['name'] or '简历')}_简历.docx",
+                               mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                               key="dl_docx")
+
+
+tab_gen, tab_lib, tab_cv, tab_map = st.tabs(["🧾 生成", "📚 项目库", "📄 组装简历", "🧩 后缀 → 技能"])
 
 # ---------- 生成 ----------
 with tab_gen:
@@ -277,6 +374,10 @@ with tab_gen:
 # ---------- 项目库 ----------
 with tab_lib:
     render_library()
+
+# ---------- 组装简历 ----------
+with tab_cv:
+    render_assemble()
 
 # ---------- 后缀 → 技能 ----------
 with tab_map:
