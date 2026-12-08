@@ -26,8 +26,8 @@ pages = {
     ],
     "面试": [
         st.Page("views/mock_interview.py", title="AI 模拟面试", icon=":material/record_voice_over:"),
-        st.Page("views/mock_personas.py", title="面试官人设", icon=":material/badge:"),
         st.Page("views/mock_history.py", title="面试记录", icon=":material/history:"),
+        st.Page("views/recordings.py", title="面试录音复盘", icon=":material/mic:"),
     ],
     "设置": [
         st.Page("views/settings.py", title="模型设置", icon=":material/tune:"),

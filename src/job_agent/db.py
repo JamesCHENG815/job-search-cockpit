@@ -137,6 +137,20 @@ CREATE TABLE IF NOT EXISTS mock_interviews (  -- AI 模拟面试记录
   created_at TEXT,
   updated_at TEXT
 );
+CREATE TABLE IF NOT EXISTS real_interviews (  -- 上传的真实面试录音：转写、分析，学到的面试逻辑给模拟面试用
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  app_id INTEGER REFERENCES applications(id) ON DELETE SET NULL,
+  company TEXT DEFAULT '',
+  position TEXT DEFAULT '',
+  stage TEXT DEFAULT '',        -- 一面 / 二面 …
+  filename TEXT DEFAULT '',
+  transcript TEXT DEFAULT '',   -- 转写全文
+  analysis TEXT DEFAULT '',     -- 分析结果（JSON）
+  logic TEXT DEFAULT '',        -- 学到的面试逻辑（可以手改），模拟面试时拼进 system prompt
+  use_in_mock INTEGER DEFAULT 1,
+  created_at TEXT,
+  updated_at TEXT
+);
 """
 
 # 旧库里没有的列：(表, 列, 类型)
@@ -395,3 +409,37 @@ def get_mock(mock_id: int) -> dict | None:
 def delete_mocks(mock_ids: list[int]) -> None:
     with connect() as conn:
         conn.executemany("DELETE FROM mock_interviews WHERE id = ?", [(int(i),) for i in mock_ids])
+
+
+# ---------- 真实面试录音 ----------
+
+REAL_FIELDS = {"app_id", "company", "position", "stage", "filename", "transcript", "analysis", "logic", "use_in_mock"}
+
+
+def save_real(record: dict) -> int:
+    data = {k: v for k, v in record.items() if k in REAL_FIELDS}
+    data["created_at"] = data["updated_at"] = _now()
+    with connect() as conn:
+        cur = conn.execute(f"INSERT INTO real_interviews ({', '.join(data)}) VALUES ({', '.join('?' * len(data))})",
+                           list(data.values()))
+        return cur.lastrowid
+
+
+def update_real(real_id: int, changes: dict) -> None:
+    data = {k: v for k, v in changes.items() if k in REAL_FIELDS}
+    if not data:
+        return
+    data["updated_at"] = _now()
+    sets = ", ".join(f"{k} = ?" for k in data)
+    with connect() as conn:
+        conn.execute(f"UPDATE real_interviews SET {sets} WHERE id = ?", [*data.values(), int(real_id)])
+
+
+def list_real() -> list[dict]:
+    with connect() as conn:
+        return [dict(r) for r in conn.execute("SELECT * FROM real_interviews ORDER BY created_at DESC, id DESC")]
+
+
+def delete_real(real_ids: list[int]) -> None:
+    with connect() as conn:
+        conn.executemany("DELETE FROM real_interviews WHERE id = ?", [(int(i),) for i in real_ids])

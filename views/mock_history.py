@@ -22,15 +22,15 @@ apps = {r["id"]: r for r in db.list_df().to_dict("records")}
 with st.container(border=True):
     f1, f2 = st.columns([2, 3])
     status = f1.segmented_control("状态", ["全部", "已结束", "进行中"], default="全部", key="mh_status") or "全部"
-    kw = f2.text_input("搜索公司 / 岗位 / 人设", key="mh_kw").strip()
+    kw = f2.text_input("搜索公司 / 岗位", key="mh_kw").strip()
     view = [r for r in rows if (status == "全部" or r["status"] == status)
-            and (not kw or kw in f"{r['company']} {r['position']} {r['persona_name']}")]
+            and (not kw or kw in f"{r['company']} {r['position']}")]
     for r in view:
         score = f"{r['score']:g} 分" if r["score"] is not None else r["status"]
         title = " · ".join(x for x in (r["company"], r["position"]) if x) or "未填岗位"
         n = sum(m["role"] == "user" for m in json.loads(r["messages"] or "[]"))
         with st.expander(f"**{title}** · {score}　:gray[{r['created_at'][:16].replace('T', ' ')} · "
-                         f"{r['persona_name']} · {n} 轮回答]"):
+                         f"{n} 轮回答]"):
             app = apps.get(r["app_id"])
             if app:
                 st.caption(f"关联投递：#{app['id']} {app['company']} · {app['position']}（{app['status']}）")

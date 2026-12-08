@@ -1,4 +1,4 @@
-"""AI 模拟面试：面试官人设（通用的在代码里，带公司名的存在本地 data/）、拼 system prompt、
+"""AI 模拟面试：面试逻辑 / 人设（通用的在代码里，用户自己的存在本地 data/，界面上不显示）、拼 system prompt、
 多轮对话、面试结束后的评分。页面在 views/mock_*.py。"""
 from __future__ import annotations
 
@@ -150,6 +150,18 @@ def delete_local(name: str) -> None:
     save_local([p for p in load_local() if p["name"] != name])
 
 
+AI_WORDS = ("AI 应用", "AI应用", "大模型", "LLM", "Agent", "RAG", "算法工程", "Prompt")
+
+
+def default_persona(jd: str = "", position: str = "") -> dict:
+    """不用用户选：岗位像 AI 应用工程师就用 AI 面试逻辑；否则用本地保存的面试逻辑，没有就用内置的外企营销集团数据分析"""
+    text = f"{position}\n{(jd or '')[:800]}"
+    if any(w.lower() in text.lower() for w in AI_WORDS) and "数据分析" not in position:
+        return next(p for p in BUILTIN_PERSONAS if p["target_role"] == "AI 应用工程师")
+    local = [p for p in load_local() if p.get("target_role", "数据分析师") == "数据分析师"]
+    return local[0] if local else BUILTIN_PERSONAS[0]
+
+
 def clean_scoring(rows: list[dict]) -> list[dict]:
     out = []
     for r in rows:
@@ -176,11 +188,11 @@ SYSTEM_TEMPLATE = """你在扮演一位真实的面试官，正在对候选人�
 下面这类公司的面试官怎么出题、怎么追问、怎么打分，你就照着做。这一节只决定面试方式，
 里面提到的公司名不要说出来，也不要说自己是那家公司的面试官。
 - 参照的公司类型和业务：{company}
-
+{learned}
 ## 考察重点
 {focus}
 
-## 题型和轮次结构（按顺序进行，共 {n_steps} 个环节）
+{structure_title}
 {structure}
 
 ## 追问风格
@@ -205,8 +217,10 @@ SYSTEM_TEMPLATE = """你在扮演一位真实的面试官，正在对候选人�
 """
 
 
-def system_prompt(persona: dict, jd: str, resume: str, position: str = "", target_company: str = "") -> str:
-    """target_company：候选人投递的公司（来自上传的 JD 或投递记录），面试官以这家公司的身份面试"""
+def system_prompt(persona: dict, jd: str, resume: str, position: str = "", target_company: str = "",
+                  learned: str = "") -> str:
+    """target_company：候选人投递的公司（来自上传的 JD），面试官以这家公司的身份面试；
+    learned：从上传的真实面试录音里学到的面试逻辑（recording.learned_for）"""
     steps = [s for s in (persona.get("structure") or "").splitlines() if s.strip()]
     extra = (persona.get("extra") or "").strip()
     return SYSTEM_TEMPLATE.format(
@@ -216,9 +230,14 @@ def system_prompt(persona: dict, jd: str, resume: str, position: str = "", targe
         position=position or persona.get("target_role") or "（见 JD）",
         focus=persona.get("focus") or "（未填写）",
         structure="\n".join(steps) or "（未填写）",
-        n_steps=len(steps) or "若干",
+        structure_title=("## 参考题型（真实面试录音里的流程优先；录音没问到、但 JD 要求的考点，从这里挑 2-3 个补进去）"
+                         if learned else f"## 题型和轮次结构（按顺序进行，共 {len(steps) or '若干'} 个环节）"),
+        n_steps="总数（开场前按真实面试的流程定好，一般 6-9 个）" if learned else (len(steps) or "若干"),
         followup=persona.get("followup") or "回答含糊时追问。",
         extra=f"\n## 补充：真实面试题 / 面试官风格（优先参考）\n{extra}\n" if extra else "",
+        learned=("\n## 从真实面试录音里学到的面试逻辑（最优先）\n"
+                 "这是候选人真实面试时面试官的做法。照着它的出题顺序、追问方式和关注点来面；可以直接用里面的原题，"
+                 f"也可以出同类题。里面出现的公司名不要说出来。\n{learned[:6000]}\n") if learned else "",
         jd=(jd or "（没有提供 JD，按岗位方向出题）")[:6000],
         resume=(resume or "（没有提供简历，先请候选人自我介绍，再根据介绍提问）")[:6000],
         end=END_MARK,
@@ -227,7 +246,8 @@ def system_prompt(persona: dict, jd: str, resume: str, position: str = "", targe
 
 # 每轮都放在对话最后：离得近，模型才守规矩（只放在 system prompt 里，它常常一次问三个问题）
 TURN_REMINDER = ("（面试官自检，不要输出这段：这条回复只能问一个问题、只有一个问号。"
-                 "如果候选人刚才的回答没有数字、说的是「我们」没讲自己做了什么、或口径不清，就只追问其中最关键的一点；"
+                 "如果候选人刚才的回答没有数字、说的是「我们」没讲自己做了什么、或口径不清，必须先追问其中最关键的一点，"
+                 "不能直接进入下一个环节（同一个主问题已经追问 2 次的除外）；"
                  "否则进入下一个环节。）")
 
 
@@ -273,7 +293,8 @@ EVAL_PROMPT = """你是这场面试的面试官，现在面试结束了，请按
 - 只依据面试记录里候选人实际说的内容打分；没有考察到的维度 score 填 null，理由写「本场没有考察到」。
 - 理由要具体，引用候选人的原话或要点。
 - 回答示范要能直接拿去用：只基于候选人原来说过的经历和事实改写，补上结构、个人职责和 so what。
-  候选人没说过的数字用「[X]」占位；候选人没提到的背景、方法、结果不能当成事实写，要写成「[如果做过：…]」这样的提示。
+  候选人没说过的数字用「[X]」占位；候选人没提到的背景、方法（比如用了哪种检验、哪种模型）、结果不能当成事实写，
+  要写成「[如果做过：…]」这样的提示。
 - 候选人还没来得及回答的最后一个问题，不要打分，也不要做回答示范。
 - 只输出一个 JSON，不要其他文字：
 {{"summary": "2-3 句总体评价",
@@ -293,24 +314,28 @@ def evaluate(persona: dict, messages: list[dict], jd: str = "", thinking: bool =
                                 focus=persona.get("focus", ""), dims=dims, jd=(jd or "（无）")[:4000],
                                 transcript=transcript(messages)[:24000])
     data = llm.parse_json(llm.chat([{"role": "user", "content": prompt}], temperature=0.2, thinking=thinking))
+    data["dimensions"] = score_dims(data.get("dimensions") or [], scoring)
+    data["total"] = weighted_total(data["dimensions"])
+    return data
+
+
+def score_dims(raw: list[dict], scoring: list[dict]) -> list[dict]:
+    """模型返回的维度分数 → 带权重的列表；分数夹到 0-10"""
     def key(name) -> str:
         return re.sub(r"\s+", "", str(name or ""))
 
     weights = {key(d["name"]): d["weight"] for d in scoring}
-    dims_out = []
-    for i, d in enumerate(data.get("dimensions") or []):
+    out = []
+    for i, d in enumerate(raw):
         score = d.get("score")
         try:
             score = None if score is None else max(0.0, min(10.0, float(score)))
         except (TypeError, ValueError):
             score = None
-        dims_out.append({"name": str(d.get("name", "")), "score": score, "reason": str(d.get("reason", "")),
-                         # 模型偶尔改写维度名（加减空格），对不上就按顺序取权重
-                         "weight": weights.get(key(d.get("name")))
-                         or (scoring[i]["weight"] if i < len(scoring) else 0)})
-    data["dimensions"] = dims_out
-    data["total"] = weighted_total(dims_out)
-    return data
+        out.append({"name": str(d.get("name", "")), "score": score, "reason": str(d.get("reason", "")),
+                    # 模型偶尔改写维度名（加减空格），对不上就按顺序取权重
+                    "weight": weights.get(key(d.get("name"))) or (scoring[i]["weight"] if i < len(scoring) else 0)})
+    return out
 
 
 def weighted_total(dims: list[dict]) -> float | None:
