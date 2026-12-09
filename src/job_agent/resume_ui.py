@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from . import db, projects, resume_docx, ui
+from . import db, grounding, projects, resume_docx, ui
 
 ss = st.session_state
 ROLES = list(projects.ROLE_GUIDE)
@@ -158,9 +158,37 @@ def render_jd_match(items: list[dict], label: str = ""):
         st.caption("「缺少」的不会写进经历（AI 不会编），可以按建议准备，或者在职责说明里补上你确实做过的再重新生成。")
 
 
+def _kept(texts: list[str], keys: list[str], checks: dict) -> list[str]:
+    """预填进文本框的内容：核对为「没依据」的去掉"""
+    return [t for t, k in zip(texts, keys) if checks.get(k, {}).get("status") != grounding.BAD]
+
+
+def render_checks(keys: list[str], checks: dict, materials: dict):
+    """一块内容（一个项目的要点 / 核心优势 / 技能）的来源和核对结果"""
+    rows = [checks[k] | {"key": k} for k in keys if k in checks]
+    if not rows:
+        return
+    bad = sum(r["status"] == grounding.BAD for r in rows)
+    weak = sum(r["status"] == grounding.WEAK for r in rows)
+    label = f"来源和核对：{len(rows) - bad - weak} 条有依据" + (f"，{weak} 条有夸大" if weak else "") \
+        + (f"，{bad} 条没依据（已从上面去掉）" if bad else "")
+    with st.expander(label, expanded=bool(bad or weak)):
+        st.dataframe(pd.DataFrame([{
+            "": grounding.ICON.get(r["status"], ""), "内容": r["text"],
+            "来源": "；".join("职责说明" if i == grounding.NOTE_ID else
+                             f"{i} {materials[i]['path']}" if i in materials else f"{i}（不存在）" for i in r["src"])
+                    or "（没标）",
+            "说明 / 改写建议": "　".join(x for x in (r["reason"], f"建议：{r['fix']}" if r["fix"] else "") if x)}
+            for r in rows]), hide_index=True, width="stretch",
+            column_config={"": st.column_config.TextColumn(width=30), "内容": st.column_config.TextColumn(width="large"),
+                           "来源": st.column_config.TextColumn(width="medium")})
+
+
 def render_result(res: dict):
     """第 4 步：逐个项目检查、修改，勾选要保存的，存进项目库（同名项目 + 同目标岗位会更新）"""
     result, role = res["result"], res["role"]
+    checks = res.get("checks") or {}
+    materials = {m["id"]: m for m in res.get("materials") or []}
     gen = ss.get("result_gen", 0)
     existing = {p["name"] for p in db.list_projects(role)}
     with st.container(border=True):
@@ -170,10 +198,18 @@ def render_result(res: dict):
             st.info("**建议补充这些信息，让描述更具体：**\n" + "\n".join(f"- {q}" for q in result["questions"]))
         st.caption(f"目标岗位：{role}。「[待补充：…]」是需要你自己填的数字或细节。"
                    "项目名和目标岗位都相同的，保存时会更新项目库里原来那条。")
+        if checks:
+            n_bad = sum(c["status"] == grounding.BAD for c in checks.values())
+            n_weak = sum(c["status"] == grounding.WEAK for c in checks.values())
+            st.caption(f"核对：共 {len(checks)} 条，✅ {len(checks) - n_bad - n_weak} 条有依据、🟡 {n_weak} 条有夸大、"
+                       f"❌ {n_bad} 条没依据。没依据的已经从文本框里去掉；有夸大的保留了，按「改写建议」改一下再保存。")
+        elif "checks" in res:
+            st.caption("这次没有做逐条核对。")
         edited_projects = []
         for i, p in enumerate(result["projects"]):
+            bkeys = [f"P{i + 1}-{j + 1}" for j in range(len(p["bullets"]))]
             for k, v in {"keep": True, "pn": p["name"], "pc": p["company"], "pr": p["role"], "pp": p["period"],
-                         "pb": "\n".join(p["bullets"])}.items():
+                         "pb": "\n".join(_kept(p["bullets"], bkeys, checks))}.items():
                 ss.setdefault(f"{k}_{gen}_{i}", v)
             with st.container(border=True):
                 h1, h2 = st.columns([5, 1], vertical_alignment="center")
@@ -187,11 +223,14 @@ def render_result(res: dict):
                 period = c4.text_input("时间", key=f"pp_{gen}_{i}")
                 bullets = st.text_area("要点（一行一条）", key=f"pb_{gen}_{i}",
                                        height=40 + 26 * max(3, len(p["bullets"])))
+                render_checks(bkeys, checks, materials)
                 if keep and name.strip():
                     edited_projects.append({"name": name, "company": company, "role": prole, "period": period,
                                             "target_role": role, "bullets": bullets})
+        skeys = [f"S{j + 1}" for j in range(len(result["strengths"]))]
+        kkeys = [f"K{j + 1}" for j in range(len(result["skills"]))]
         ss.setdefault(f"keep_s_{gen}", bool(result["strengths"]))
-        ss.setdefault(f"ps_{gen}", "\n".join(result["strengths"]))
+        ss.setdefault(f"ps_{gen}", "\n".join(_kept(result["strengths"], skeys, checks)))
         with st.container(border=True):
             k1, k2 = st.columns([5, 1], vertical_alignment="center")
             k1.markdown("**核心优势**")
@@ -199,8 +238,11 @@ def render_result(res: dict):
                                  help=f"保存后会替换项目库里「{role}」原来的核心优势")
             strengths = st.text_area("核心优势（一行一条）", key=f"ps_{gen}",
                                      height=40 + 26 * max(3, len(result["strengths"])))
+            render_checks(skeys, checks, materials)
+            skills = _kept(result["skills"], kkeys, checks)
             if result["skills"]:
-                st.caption("技能关键词：" + "、".join(result["skills"]))
+                st.caption("技能关键词（只列有依据的）：" + "、".join(skills))
+                render_checks(kkeys, checks, materials)
         s1, s2, _ = st.columns([1.4, 1.2, 3])
         if s1.button("💾 保存到项目库", type="primary", width="stretch",
                      disabled=not edited_projects and not keep_s):
@@ -481,19 +523,34 @@ def render_generate():
                     prompt, usage = projects.build_prompt(ss["proj_root"], mine, role, ss.get("proj_company", ""),
                                                           notes, period=ss.get("proj_period", ""), jd=jd)
             if usage:
-                st.caption(f"已勾选 {usage['files']} 个文件：{usage['summarized']} 个抽取了内容摘要，"
-                           f"共列出 {usage['listed']} 个" + (f"，{usage['omitted']} 个因篇幅省略" if usage["omitted"] else "")
+                st.caption(f"已勾选 {usage['files']} 个文件：按和{'JD' if jd else '岗位'}、职责说明的相关程度读了 "
+                           f"{usage['read']} 个的内容，取了 {usage['summarized']} 个文件的片段，共交给 AI {usage['listed']} 个"
+                           + (f"，{usage['omitted']} 个相关度低的省略" if usage["omitted"] else "")
                            + f"；prompt 约 {usage['chars']} 字")
+                with st.expander("查看检索到的材料（按相关度排序）"):
+                    st.dataframe(pd.DataFrame([{"编号": m["id"], "文件": m["path"], "相关度": m["score"],
+                                                "内容片段": len(m["snippets"]), "说明": m["note"]}
+                                               for m in usage["materials"]]),
+                                 hide_index=True, width="stretch", height=260,
+                                 column_config={"相关度": st.column_config.ProgressColumn(
+                                     "相关度", min_value=0, max_value=1, format="%.2f")})
                 with st.expander("查看发给模型的内容"):
                     st.code(prompt, language="markdown", wrap_lines=True)
+            do_check = st.checkbox("生成后逐条核对有没有依据（多一次 AI 调用，约半分钟）", value=True, key="proj_check")
             if st.button("✨ 生成项目描述和核心优势", type="primary", disabled=mine.empty or not role):
-                with st.spinner("生成中…（深度思考模式可能要一两分钟）"):
-                    try:
+                try:
+                    with st.spinner("生成中…（深度思考模式可能要一两分钟）"):
                         result = projects.generate(prompt, thinking=thinking)
-                        ss["proj_result"] = {"result": result, "role": role, "jd_label": ss.get("proj_jd_label", "") if jd else ""}
-                        ss["result_gen"] = ss.get("result_gen", 0) + 1
-                    except Exception as e:  # noqa: BLE001
-                        st.error(f"生成失败：{e}（可以去「模型设置」测试连接）")
+                    checks = {}
+                    if do_check:
+                        with st.spinner("逐条核对中：每条经历、优势、技能在材料里有没有依据…"):
+                            checks = grounding.verify(result, usage["materials"], notes)
+                    ss["proj_result"] = {"result": result, "role": role, "checks": checks, "notes": notes,
+                                         "materials": usage["materials"],
+                                         "jd_label": ss.get("proj_jd_label", "") if jd else ""}
+                    ss["result_gen"] = ss.get("result_gen", 0) + 1
+                except Exception as e:  # noqa: BLE001
+                    st.error(f"生成失败：{e}（可以去「模型设置」测试连接）")
 
         res = ss.get("proj_result")
         if res:

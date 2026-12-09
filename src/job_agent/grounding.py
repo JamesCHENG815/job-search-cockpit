@@ -1,0 +1,260 @@
+"""生成项目描述时「不超出文件范围」：检索（RAG）+ 引用来源 + 核对。
+
+1. 检索：勾选的文件太多时，不再按文件大小截断，而是按和目标岗位 / JD / 职责说明的相关程度挑。
+   先用文件路径、技能、说明做粗排（不用读文件，很快），再读排在前面的文件内容、切成片段做精排。
+   打分用 BM25（中文按相邻两字切词，英文按单词），纯本地计算，不调模型、不花钱。
+2. 引用：交给模型的每个文件都编号 [F1] [F2]…，用户的职责说明是 [N]；要求每条经历、核心优势、技能都标来源。
+3. 核对：代码先查（没标来源、来源编号不存在、技能词在材料里找不到、数字在材料里找不到），
+   再让模型逐条核对一遍有没有依据；没依据的默认不放进要保存的内容里。
+"""
+from __future__ import annotations
+
+import math
+import re
+from collections import Counter
+from pathlib import Path
+
+import pandas as pd
+
+from . import llm
+
+NOTE_ID = "N"
+OK, WEAK, BAD = "有依据", "有夸大", "没依据"
+SOFT = "字面没找到"  # 代码检查用：只是提示，最后以模型核对为准
+ICON = {OK: "✅", WEAK: "🟡", BAD: "❌"}
+
+_WORD = re.compile(r"[a-z][a-z0-9+#.]*|\d+(?:\.\d+)?%?")
+_CJK = re.compile(r"[一-龥]+")
+
+
+# ---------- 检索 ----------
+
+def tokenize(text: str) -> list[str]:
+    """英文 / 数字按词，中文按相邻两个字（单字的词保留单字）"""
+    text = (text or "").lower()
+    out = [w for w in _WORD.findall(text) if len(w) >= 2]
+    for run in _CJK.findall(text):
+        out += [run] if len(run) == 1 else [run[i:i + 2] for i in range(len(run) - 1)]
+    return out
+
+
+def bm25(docs: list[list[str]], query: list[str], k1: float = 1.5, b: float = 0.75) -> list[float]:
+    if not docs:
+        return []
+    n, avg = len(docs), (sum(map(len, docs)) / len(docs)) or 1
+    df = Counter(t for d in docs for t in set(d))
+    q = Counter(query)
+    scores = []
+    for d in docs:
+        tf, dl, s = Counter(d), len(d), 0.0
+        for t, qn in q.items():
+            if t in tf:
+                idf = math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5))
+                s += idf * tf[t] * (k1 + 1) / (tf[t] + k1 * (1 - b + b * dl / avg)) * min(qn, 3)
+        scores.append(s)
+    return scores
+
+
+def _chunks(text: str, size: int = 260) -> list[str]:
+    """摘要按行拼成不超过 size 字的片段"""
+    out, cur = [], ""
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if cur and len(cur) + len(line) > size:
+            out.append(cur)
+            cur = ""
+        cur = f"{cur}\n{line}" if cur else line[:size * 2]
+    if cur:
+        out.append(cur)
+    return out
+
+
+def select_materials(root: Path, files: pd.DataFrame, query: str, summarize, budget: int = 12_000,
+                     max_read: int = 80) -> tuple[list[dict], dict]:
+    """按相关程度挑交给模型的材料。返回 (materials, 用量)；materials 每项：
+    {id, path, folder, skill, note, snippets: [片段], score}，没读内容的文件 snippets 为空（只给文件名）。
+    summarize(path, n) 是读文件摘要的函数（projects.summarize_file，带缓存）。"""
+    files = files.copy().reset_index(drop=True)
+    files["note"] = files["note"].fillna("").astype(str).str.strip() if "note" in files else ""
+    q = tokenize(query)
+
+    # 粗排：路径 + 技能 + 用户说明，不读文件
+    meta_docs = [tokenize(f"{r.path.replace('/', ' ')} {r.skill} {r.note}") for r in files.itertuples()]
+    s = bm25(meta_docs, q)
+    top = max(s, default=0) or 1
+    files["score"] = [x / top for x in s]
+    # 用户写了说明的最优先，其次相关度，再其次能读内容、文件大一点的
+    files["rank"] = (files["note"] != "").astype(int) * 2 + files["score"] + files["readable"].astype(int) * 0.15 \
+        + files["size_kb"].clip(lower=0).map(lambda v: math.log1p(v) / 100)
+    files = files.sort_values("rank", ascending=False).reset_index(drop=True)
+
+    # 精排：读排在前面的文件内容，切片段，按相关度挑
+    per_file = 600 if len(files) <= 20 else 400
+    pool = []
+    read = 0
+    for i, r in files.iterrows():
+        if read >= max_read:
+            break
+        if not r["readable"]:
+            continue
+        body = summarize(root / r["path"], per_file)
+        read += 1
+        for c in _chunks(body):
+            pool.append((i, c))
+    chunk_scores = bm25([tokenize(f"{files.at[i, 'path']} {c}") for i, c in pool], q)
+    top_c = max(chunk_scores, default=0) or 1
+    ranked = sorted(zip(chunk_scores, pool), key=lambda x: -(x[0] / top_c + files.at[x[1][0], "rank"] * 0.5))
+
+    picked: dict[int, list[str]] = {}
+    used = 0
+    for _, (i, c) in ranked:
+        if used > budget * 0.7:
+            break
+        if len(picked.get(i, [])) >= 3:   # 一个文件最多 3 段，留位置给别的文件
+            continue
+        picked.setdefault(i, []).append(c)
+        used += len(c) + 20
+
+    # 编号：读了内容的排前面，剩下的只列文件名，直到篇幅用完
+    order = sorted(picked, key=lambda i: files.at[i, "rank"], reverse=True) + \
+        [i for i in range(len(files)) if i not in picked]
+    materials = []
+    for i in order:
+        r = files.loc[i]
+        head_len = len(r["path"]) + len(r["note"]) + 16
+        if i not in picked and used + head_len > budget:
+            continue
+        used += head_len if i not in picked else 0
+        materials.append({"id": f"F{len(materials) + 1}", "path": r["path"], "folder": r["folder"],
+                          "skill": r["skill"] or r["ext"], "note": r["note"], "snippets": picked.get(i, []),
+                          "score": round(float(r["score"]), 3)})
+    usage = {"files": len(files), "summarized": len(picked), "read": read, "listed": len(materials),
+             "omitted": len(files) - len(materials)}
+    return materials, usage
+
+
+def materials_text(materials: list[dict]) -> str:
+    """给模型看的材料：按子文件夹分组，每个文件带编号"""
+    groups: dict[str, list[str]] = {}
+    for m in materials:
+        line = f"- [{m['id']}] {m['path']}（{m['skill']}）" + (f" 说明：{m['note']}" if m["note"] else "")
+        for sn in m["snippets"]:
+            line += "\n  " + sn.replace("\n", "\n  ")
+        groups.setdefault(m["folder"], []).append(line)
+    return "\n".join(f"### {g}\n" + "\n".join(ls) for g, ls in groups.items())
+
+
+# ---------- 核对 ----------
+
+def _src_ids(x) -> list[str]:
+    if isinstance(x, str):
+        x = re.findall(r"F\d+|N", x)
+    return [str(s).strip().strip("[]") for s in (x or []) if str(s).strip()]
+
+
+def claims(result: dict) -> list[dict]:
+    """把生成结果拆成一条条要核对的内容：{key, kind, text, src}"""
+    out = []
+    for i, p in enumerate(result.get("projects") or []):
+        for j, (t, s) in enumerate(zip(p["bullets"], p.get("bullet_src") or [[]] * len(p["bullets"]))):
+            out.append({"key": f"P{i + 1}-{j + 1}", "kind": "经历", "text": t, "src": s})
+    for j, (t, s) in enumerate(zip(result.get("strengths") or [], result.get("strength_src") or [])):
+        out.append({"key": f"S{j + 1}", "kind": "核心优势", "text": t, "src": s})
+    for j, (t, s) in enumerate(zip(result.get("skills") or [], result.get("skill_src") or [])):
+        out.append({"key": f"K{j + 1}", "kind": "技能", "text": t, "src": s})
+    return out
+
+
+def _material_blob(materials: dict[str, dict], ids: list[str], notes: str) -> str:
+    parts = []
+    for i in ids:
+        if i == NOTE_ID:
+            parts.append(notes)
+        elif i in materials:
+            m = materials[i]
+            parts.append(" ".join([m["path"], m["skill"], m["note"], *m["snippets"]]))
+    return "\n".join(parts).lower()
+
+
+_PLACEHOLDER = re.compile(r"\[(?:待补充|X|如果做过)[^\]]*\]|［[^］]*］")
+_NUM = re.compile(r"\d+(?:\.\d+)?%?")
+
+
+def code_check(c: dict, materials: dict[str, dict], notes: str) -> tuple[str, str]:
+    """不调模型的检查。返回 (状态, 原因)，状态为空表示没发现问题"""
+    ids = c["src"]
+    if not ids:
+        return BAD, "没标来源"
+    bad = [i for i in ids if i != NOTE_ID and i not in materials]
+    if bad:
+        return BAD, f"来源 {'、'.join(bad)} 不在交给 AI 的材料里"
+    blob = _material_blob(materials, ids, notes)
+    everything = _material_blob(materials, list(materials) + [NOTE_ID], notes)
+    if c["kind"] == "技能":
+        words = [w for w in re.split(r"[\s/、,，()（）]+", c["text"].lower()) if len(w) >= 2]
+        if words and not any(w in everything for w in words):
+            # 只是字面没找到（可能材料里是中文说法，如「A/B 实验」对「A/B Testing」），交给模型判断
+            return SOFT, "这个技能词在材料里字面找不到"
+    text = _PLACEHOLDER.sub("", c["text"])
+    nums = [n for n in _NUM.findall(text) if not re.fullmatch(r"(19|20)\d\d", n) and n not in {"1", "2", "3"}]
+    missing = [n for n in nums if n.rstrip("%") not in everything]
+    if missing:
+        return WEAK, f"数字 {'、'.join(missing)} 在材料里找不到，确认是真实的"
+    return "", ""
+
+
+VERIFY_PROMPT = """你是严格的简历事实核对员。下面是候选人的材料（文件编号、路径、内容片段，以及候选人自己写的职责说明 [N]），
+和 AI 根据材料写出的简历内容。逐条判断每条内容有没有材料支撑：
+
+- 有依据：材料里能直接看出做过这件事、用过这个工具（文件名或内容里出现、或职责说明里写了）
+- 有夸大：做过类似的事，但写得比材料大（比如材料只是参与、写成了主导；材料没有结果、写出了结果；用了材料里没有的工具名）
+- 没依据：材料里找不到
+
+只看材料，不要因为「这个岗位通常会做」就判有依据。给「有夸大 / 没依据」的写一句原因，并给出只用材料事实的改写（没法改就留空）。
+
+## 候选人的职责说明 [N]
+{notes}
+
+## 材料
+{materials}
+
+## 要核对的内容
+{claims}
+
+只输出一个 JSON，不要其他文字：
+{{"checks": [{{"key": "编号", "verdict": "有依据 / 有夸大 / 没依据", "reason": "一句话原因", "fix": "改写建议，可空"}}]}}"""
+
+
+def verify(result: dict, materials: list[dict], notes: str, thinking: bool = False) -> dict[str, dict]:
+    """代码检查 + 模型逐条核对。返回 {key: {status, reason, fix, src}}，status 取两者里更差的"""
+    mats = {m["id"]: m for m in materials}
+    cs = claims(result)
+    checks = {}
+    for c in cs:
+        st_, why = code_check(c, mats, notes)
+        # SOFT：先记成有夸大，模型核对时由模型的判断决定（模型说有依据就算有依据）
+        checks[c["key"]] = {"status": WEAK if st_ == SOFT else st_ or OK, "reason": why, "fix": "", "src": c["src"],
+                            "kind": c["kind"], "text": c["text"], "soft": st_ == SOFT}
+    todo = [c for c in cs if checks[c["key"]]["status"] != BAD]
+    if todo:
+        listing = "\n".join(f"{c['key']}（{c['kind']}，标的来源：{'、'.join(c['src'])}）：{c['text']}" for c in todo)
+        out = llm.chat([{"role": "user", "content": VERIFY_PROMPT.format(
+            notes=notes.strip() or "（没写）", materials=materials_text(materials), claims=listing)}],
+            temperature=0, thinking=thinking)
+        data = llm.parse_json(out).get("checks") or []
+        rank = {OK: 0, WEAK: 1, BAD: 2}
+        for v in data if isinstance(data, list) else []:
+            if not isinstance(v, dict) or v.get("key") not in checks:
+                continue
+            verdict = next((x for x in (OK, WEAK, BAD) if x in str(v.get("verdict", ""))), OK)
+            ck = checks[v["key"]]
+            if ck.pop("soft", False):
+                ck.update(status=verdict, reason=str(v.get("reason") or "") if verdict != OK else "",
+                          fix=str(v.get("fix") or ""))
+            elif rank[verdict] >= rank[ck["status"]]:
+                reason = str(v.get("reason") or "")
+                ck.update(status=verdict, reason="；".join(x for x in (ck["reason"], reason) if x) if verdict != OK
+                          else ck["reason"], fix=str(v.get("fix") or ""))
+    return checks

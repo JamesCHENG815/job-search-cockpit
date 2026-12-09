@@ -36,6 +36,7 @@ src/job_agent/llm.py  大模型统一接口：chat()（可传 model=）、parse_
 src/job_agent/interview.py  模拟面试：通用人设 BUILTIN_PERSONAS、本地人设（data/interview_personas.json）、system_prompt()、interviewer_reply()、evaluate()
 src/job_agent/interview_ui.py  「面试」页面共用：上传 JD/简历、开始/继续一场、对话、评分渲染
 src/job_agent/recording.py  面试录音：ffmpeg 切段 + llm.transcribe() 转文字、analyze()、learned_for()（给模拟面试的逻辑）
+src/job_agent/grounding.py  生成项目描述的检索 + 核对：select_materials()（BM25 挑相关文件和片段，编号 F1…）、verify()（代码检查 + 模型逐条核对）
 resumes/              简历文件，投递时可选为"简历版本"
 data/                 数据库（不进 git）
 ```
@@ -82,7 +83,9 @@ data/                 数据库（不进 git）
 - 推断公司：文件路径里覆盖 ≥50% 文件的名称，或文件夹名里带「公司/集团/银行…」字样；界面上可改
 - 用户勾选自己做的文件（可按子文件夹批量勾），每个文件可写说明，另填整体职责；prompt 硬性要求只依据这些内容、不夸大职责、不编数字（用「[待补充：…]」占位），并返回需要用户补充的问题
 - 摘要抽取 `projects.summarize_file()`：.py（docstring/导入/函数/注释）、.sql（表/函数/注释）、.ipynb、.xlsx/.csv 表头、.docx/.pptx 文本（zipfile 读 XML）、.pdf 前 3 页（pypdf）、文本类；读不了的只给文件名和技能。`build_prompt()` 有字数预算（约 1.2 万字），超出的只列文件名或计数
-- 按目标岗位（`projects.ROLE_GUIDE`：数据分析师 / AI 应用工程师）生成不同写法；可选深度思考
+- 目标岗位自己填，`projects.role_guide()` 按岗位名匹配数据分析 / AI 应用 / 通用写法；可选「通用版」或「按 JD 定制」（JD 从投递列表选、上传识别或粘贴，结果带 JD 要求对照）；可选深度思考
+- 不超出文件范围（`grounding.py`）：勾选文件按和岗位 / JD / 职责说明的相关度检索（先按路径粗排、再读内容切片段精排，纯本地 BM25），交给模型的文件编号 F1…、职责说明是 N；每条经历 / 优势 / 技能必须带 src。生成后代码先查（没标来源、编号不存在、数字找不到、技能词字面找不到→交给模型判断），再让模型逐条核对（有依据 / 有夸大 / 没依据）；没依据的不预填进文本框
+- 超过 10 MB 的 Excel / PDF / Word 不读内容（大 Excel 用 openpyxl 打开会吃掉几 GB 内存）；`summarize_file()` 按路径 + 修改时间缓存
 - 结果在页面里改 Markdown + 预览，保存为 `resumes/<版本名>.md`（投递管理的简历版本下拉能选到），可导出 Markdown；「已保存的版本」标签页查看/导出/删除
 
 ## 已完成：AI 模拟面试 / 面试录音复盘（views/mock_*.py、views/recordings.py + interview.py、recording.py）

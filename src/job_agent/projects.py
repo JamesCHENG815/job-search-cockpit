@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import llm
+from . import grounding, llm
 from .db import DATA_DIR, RESUME_DIR
 
 # ---------- 后缀 → 技能（可在界面里改，改动存到 data/skill_map.json） ----------
@@ -293,6 +293,8 @@ GEN_PROMPT = """你是严谨的简历顾问。请根据「用户确认是自己�
 
 ## 硬性规则
 1. 只能依据下面列出的文件和用户说明，不要编造没出现的工具、项目、职责或成果。
+   每条经历、每条核心优势、每个技能都要在 src 里标出依据：文件编号（如 F3）或 N（用户的职责说明），可以标多个。
+   找不到依据的内容不要写——写了也会被核对出来删掉。技能只写材料里出现过的工具和方法。
 2. 职责范围以用户说明为准：用户说自己是执行者 / 只负责一部分，就写「参与」「负责其中 X 部分」，不要写成主导、牵头、带队。
 3. 不要编造数字。需要量化但材料里没有的，用「[待补充：xxx]」占位，让用户自己填。
 4. 每条经历用「动作 + 方法/工具 + 产出」的写法，一条一句，不超过 60 字。
@@ -309,22 +311,22 @@ GEN_PROMPT = """你是严谨的简历顾问。请根据「用户确认是自己�
 - 项目时间（用户填写，以此为准）：{period}
 - 文件修改时间（只作参考，不等于项目时间）：{date_range}
 
-## 用户的职责说明
+## 用户的职责说明 [N]
 {notes}
 
 ## 文件统计（仅用户确认的文件）
 {stats}
 
-## 文件摘要（按子文件夹分组；「说明」是用户对该文件的补充）
+## 材料（按和目标岗位 / JD 的相关程度挑出来的；[F数字] 是文件编号，「说明」是用户对该文件的补充，缩进的是文件内容片段）
 {files}
 
 ## 输出
 只输出一个 JSON，不要其他文字：
 {{"projects": [{{"name": "项目名（按内容概括，可按子文件夹/主题拆成 1-4 个项目）", "company": "公司，不确定留空",
   "period": "时间段，如 2024.03 - 2024.08：按用户填写的项目时间写，拆成多个项目时在这个范围内划分，看不出来就都用整段", "role": "在项目中的角色，按用户说明写",
-  "bullets": ["3-5 条经历"]}}],
- "strengths": ["3-5 条核心优势，每条先给一个短标签再展开，如「SQL 取数与清洗：……」"],
- "skills": ["技能关键词"],
+  "bullets": [{{"text": "一条经历", "src": ["F3", "N"]}}]}}],
+ "strengths": [{{"text": "3-5 条核心优势，每条先给一个短标签再展开，如「SQL 取数与清洗：……」", "src": ["F1"]}}],
+ "skills": [{{"name": "技能关键词", "src": ["F2"]}}],
  "questions": ["为了把简历写得更具体，还需要用户补充的信息，2-4 条"],
  "jd_match": {jd_match_spec}}}"""
 
@@ -353,40 +355,22 @@ def period_from_files(files: pd.DataFrame) -> str:
     return a if a == b else f"{a} - {b}"
 
 
+def retrieval_query(role: str, jd: str, notes: str) -> str:
+    """检索用的查询：目标岗位 + 写法要点 + JD（定制时）+ 职责说明（重复一遍，权重更高）"""
+    return "\n".join([role, role_guide(role), jd.strip()[:4000], notes, notes])
+
+
 def build_prompt(folder: str | Path, files: pd.DataFrame, role: str, company: str, notes: str,
                  budget: int = 12_000, period: str = "", jd: str = "") -> tuple[str, dict]:
-    """jd 非空就按这份 JD 定制，否则写通用版（面向市面上这类岗位的常见要求）"""
-    """files 是用户确认过的文件（带 note 列）。返回 (prompt, 用量信息)。
-    摘要总长受 budget 控制：先给可读且有说明/较大的文件写摘要，剩下的只列文件名，再多就只给计数。"""
+    """files 是用户确认过的文件（带 note 列）。jd 非空就按这份 JD 定制，否则写通用版。
+    返回 (prompt, 用量信息)；用量里的 materials 是交给模型的带编号材料，核对时要用。"""
     root = Path(folder)
     st_ = stats(files)
-    files = files.copy()
-    files["note"] = files["note"].fillna("").astype(str).str.strip() if "note" in files else ""
-    files["prio"] = (files["note"] != "").astype(int) * 2 + files["readable"].astype(int)
-    files = files.sort_values(["prio", "size_kb"], ascending=False)
-
-    per_file = 500 if len(files) <= 20 else 300 if len(files) <= 50 else 160
-    used, summarized, listed = 0, 0, 0
-    lines: dict[str, list[str]] = {}
-    for r in files.itertuples():
-        head = f"- {r.path}（{r.skill or r.ext}）" + (f" 说明：{r.note}" if r.note else "")
-        body = ""
-        if r.readable and used < budget * 0.75:
-            body = summarize_file(root / r.path, per_file)
-            if body:
-                summarized += 1
-                body = "\n  " + body.replace("\n", "\n  ")
-        line = head + body
-        if used + len(line) > budget:
-            continue
-        used += len(line)
-        listed += 1
-        lines.setdefault(r.folder, []).append(line)
-    omitted = len(files) - listed
-    text = "\n".join(f"### {folder_}\n" + "\n".join(ls) for folder_, ls in lines.items())
-    if omitted:
-        text += f"\n（另有 {omitted} 个文件因篇幅省略，见上面的统计）"
-
+    materials, usage = grounding.select_materials(root, files, retrieval_query(role, jd, notes), summarize_file,
+                                                  budget=budget)
+    text = grounding.materials_text(materials)
+    if usage["omitted"]:
+        text += f"\n（另有 {usage['omitted']} 个文件和岗位关系不大、因篇幅省略，见上面的统计）"
     stat_text = (f"共 {st_['total']} 个文件；按技能：{st_.get('by_skill', {})}；按后缀：{st_.get('by_ext', {})}；"
                  f"按子文件夹：{st_.get('by_folder', {})}")
     dr = st_.get("date_range")
@@ -397,8 +381,14 @@ def build_prompt(folder: str | Path, files: pd.DataFrame, role: str, company: st
         stats=stat_text, files=text or "（无）",
         target=TARGET_JD.format(jd=jd.strip()[:6000]) if jd.strip() else TARGET_GENERAL.format(role=role),
         jd_match_spec=JD_MATCH_SPEC.replace("{{", "{").replace("}}", "}") if jd.strip() else "[]")
-    return prompt, {"files": len(files), "summarized": summarized, "listed": listed, "omitted": omitted,
-                    "chars": len(prompt)}
+    return prompt, usage | {"chars": len(prompt), "materials": materials}
+
+
+def _item(x, key: str = "text") -> tuple[str, list[str]]:
+    """模型给的一条：{"text": ..., "src": [...]}，也兼容只给了字符串"""
+    if isinstance(x, dict):
+        return str(x.get(key) or x.get("text") or x.get("name") or ""), grounding._src_ids(x.get("src"))
+    return str(x), []
 
 
 def generate(prompt: str, thinking: bool = False) -> dict:
@@ -407,12 +397,15 @@ def generate(prompt: str, thinking: bool = False) -> dict:
     projects = []
     for p in data.get("projects") or []:
         if isinstance(p, dict):
+            bs = [_item(b) for b in p.get("bullets") or []]
             projects.append({k: str(p.get(k, "") or "") for k in ("name", "company", "period", "role")}
-                            | {"bullets": [str(b) for b in p.get("bullets") or []]})
+                            | {"bullets": [t for t, _ in bs if t], "bullet_src": [s_ for t, s_ in bs if t]})
+    strengths = [_item(x) for x in data.get("strengths") or []]
+    skills = [_item(x, "name") for x in data.get("skills") or []]
     return {
         "projects": projects,
-        "strengths": [str(x) for x in data.get("strengths") or []],
-        "skills": [str(x) for x in data.get("skills") or []],
+        "strengths": [t for t, _ in strengths if t], "strength_src": [s_ for t, s_ in strengths if t],
+        "skills": [t for t, _ in skills if t], "skill_src": [s_ for t, s_ in skills if t],
         "questions": [str(x) for x in data.get("questions") or []],
         "jd_match": [{k: str(m.get(k, "") or "") for k in ("req", "status", "evidence")}
                      for m in data.get("jd_match") or [] if isinstance(m, dict)],
