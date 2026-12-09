@@ -56,6 +56,7 @@ def do_scan():
     files["note"] = ""
     company, share = projects.infer_company(folder, files)
     ss.update(proj_files=files, proj_root=folder, proj_company=company, proj_share=share,
+              proj_period=projects.period_from_files(files),  # 先用文件时间填，用户再改成实际项目时间
               files_gen=ss.get("files_gen", 0) + 1)
     ss.pop("proj_result", None)
 
@@ -77,6 +78,86 @@ def set_mine(edited: pd.DataFrame, value: bool, folders: list[str] | None = None
     ss["files_gen"] = ss.get("files_gen", 0) + 1
 
 
+JD_MODES = ["通用版（按市面常见要求）", "按 JD 定制"]
+JD_SOURCES = ["从投递列表选", "上传截图 / 文件", "直接粘贴"]
+
+
+def _pick_app_jd():
+    """从投递列表选了一条：把它的 JD 原文填进下面的文本框"""
+    app_id = ss.get("proj_jd_app")
+    df = db.list_df()
+    row = df[df["id"] == app_id]
+    if not row.empty:
+        r = row.iloc[0]
+        ss["proj_jd"] = str(r["jd_text"] or "")
+        ss["proj_jd_label"] = f"{r['company']} · {r['position']}"
+        if not str(ss.get("proj_role") or "").strip() and r["position"]:
+            ss["proj_role"] = str(r["position"])
+
+
+def _read_jd_files():
+    from . import interview
+    ups = ss.get("jd_upload") or []
+    try:
+        info = interview.read_jd_upload([(f.name, f.getvalue()) for f in ups])
+        ss["proj_jd"] = info["jd_text"]
+        ss["proj_jd_label"] = " · ".join(x for x in (info["company"], info["position"]) if x) or "上传的 JD"
+        if not str(ss.get("proj_role") or "").strip() and info["position"]:
+            ss["proj_role"] = info["position"]
+        ss.pop("jd_error", None)
+    except Exception as e:  # noqa: BLE001
+        ss["jd_error"] = f"识别失败：{e}（截图要用能看图的模型，可以去「模型设置」测试连接）"
+
+
+def render_jd_target(role: str) -> str:
+    """第 3 步里的写法选择：通用版，或者按一份 JD 定制。返回 JD 原文（通用版返回空字符串）"""
+    mode = st.radio("写法", JD_MODES, key="proj_mode", horizontal=True,
+                    help="通用版：按招聘市场上这类岗位最常见的要求写，适合大多数投递。"
+                         "按 JD 定制：针对某个岗位挑内容、用 JD 里的说法，还会列出 JD 要求里你有 / 缺的。")
+    if mode == JD_MODES[0]:
+        st.caption(f"按市面上「{role}」岗位的常见要求写，用通用关键词，不针对某一家公司。")
+        return ""
+    with st.container(border=True):
+        src = st.radio("JD 从哪来", JD_SOURCES, key="proj_jd_src", horizontal=True, label_visibility="collapsed")
+        if src == JD_SOURCES[0]:
+            df = db.list_df()
+            df = df[df["jd_text"].fillna("").str.strip() != ""]
+            if df.empty:
+                st.caption("投递列表里还没有存了 JD 原文的投递，可以换成上传或粘贴。")
+            else:
+                labels = {int(r.id): f"{r.company} · {r.position}" for r in df.itertuples()}
+                st.selectbox("选一条投递（只列出存了 JD 原文的）", list(labels), format_func=labels.get,
+                             index=None, placeholder="选择投递", key="proj_jd_app", on_change=_pick_app_jd)
+        elif src == JD_SOURCES[1]:
+            u1, u2 = st.columns([4, 1], vertical_alignment="bottom")
+            u1.file_uploader("JD 截图（可多张）或 PDF / Word / 文本", key="jd_upload", accept_multiple_files=True,
+                             type=["png", "jpg", "jpeg", "webp", "pdf", "docx", "txt", "md"])
+            u2.button("识别", on_click=_read_jd_files, disabled=not ss.get("jd_upload"), width="stretch")
+            if ss.get("jd_error"):
+                st.error(ss.pop("jd_error"))
+        jd = st.text_area("JD 原文（可以改）", key="proj_jd", height=160,
+                          placeholder="选投递 / 识别上传后会填在这里，也可以直接粘贴 JD")
+        if not jd.strip():
+            st.warning("还没有 JD：没有 JD 时按通用版写。")
+    return jd
+
+
+def render_jd_match(items: list[dict], label: str = ""):
+    """生成结果里的 JD 对照：每条要求有没有支撑"""
+    if not items:
+        return
+    icon = {"有支撑": "✅", "部分支撑": "🟡", "缺少": "❌"}
+    have = sum(m["status"].startswith("有") for m in items)
+    with st.expander(f"JD 要求对照{f'（{label}）' if label else ''}：{have}/{len(items)} 条有支撑", expanded=True):
+        st.dataframe(
+            pd.DataFrame([{"": icon.get(m["status"].strip(), "•"), "JD 要求": m["req"], "情况": m["status"],
+                           "对应经历 / 建议": m["evidence"]} for m in items]),
+            hide_index=True, width="stretch",
+            column_config={"": st.column_config.TextColumn(width=30), "JD 要求": st.column_config.TextColumn(width="medium"),
+                           "情况": st.column_config.TextColumn(width="small")})
+        st.caption("「缺少」的不会写进经历（AI 不会编），可以按建议准备，或者在职责说明里补上你确实做过的再重新生成。")
+
+
 def render_result(res: dict):
     """第 4 步：逐个项目检查、修改，勾选要保存的，存进项目库（同名项目 + 同目标岗位会更新）"""
     result, role = res["result"], res["role"]
@@ -84,6 +165,7 @@ def render_result(res: dict):
     existing = {p["name"] for p in db.list_projects(role)}
     with st.container(border=True):
         st.markdown("##### 4. 检查、修改，保存到项目库")
+        render_jd_match(result.get("jd_match") or [], res.get("jd_label", ""))
         if result["questions"]:
             st.info("**建议补充这些信息，让描述更具体：**\n" + "\n".join(f"- {q}" for q in result["questions"]))
         st.caption(f"目标岗位：{role}。「[待补充：…]」是需要你自己填的数字或细节。"
@@ -243,12 +325,16 @@ def render_assemble():
             for i, w in enumerate([*works, dict.fromkeys(db.WORK_FIELDS, "")]):
                 new = i == len(works)
                 st.markdown(f"**{'新增一条' if new else w['company']}**")
-                c = st.columns([3, 3, 1.5, 1.5, 1], vertical_alignment="bottom")
+                c = st.columns([3, 2.4, 1.3, 1.5, 1.5, 1], vertical_alignment="bottom")
                 row = {"company": c[0].text_input("公司", w["company"], key=f"wc_{g}_{i}", placeholder="示例公司"),
                        "title": c[1].text_input("职位", w["title"], key=f"wt_{g}_{i}"),
-                       "start_date": c[2].text_input("开始", w["start_date"], key=f"ws_{g}_{i}", placeholder="2022.07"),
-                       "end_date": c[3].text_input("结束", w["end_date"], key=f"we_{g}_{i}", placeholder="至今")}
-                drop = False if new else c[4].checkbox("删除", key=f"wd_{g}_{i}")
+                       "job_type": c[2].selectbox(
+                           "类型", db.JOB_TYPES, key=f"wk_{g}_{i}",
+                           index=db.JOB_TYPES.index(w.get("job_type")) if w.get("job_type") in db.JOB_TYPES else 0,
+                           help="兼职 / 实习会在简历的职位后面标出来，全职不标"),
+                       "start_date": c[3].text_input("开始", w["start_date"], key=f"ws_{g}_{i}", placeholder="2022.07"),
+                       "end_date": c[4].text_input("结束", w["end_date"], key=f"we_{g}_{i}", placeholder="至今")}
+                drop = False if new else c[5].checkbox("删除", key=f"wd_{g}_{i}")
                 row["bullets"] = st.text_area("要点（一行一条）", w["bullets"], key=f"wb_{g}_{i}", height=90)
                 if not drop:
                     rows.append(row)
@@ -265,7 +351,7 @@ def render_assemble():
         st.markdown("##### 📄 选择放进这份简历的内容")
         prof = db.get_profile()
         edu_lab = {f"{e['school']} · {e['degree']} {e['major']}".strip(): e for e in edus}
-        work_lab = {f"{w['company']} · {w['title']}".strip(" ·"): w for w in works}
+        work_lab = {f"{w['company']} · {db.work_title(w)}".strip(" ·"): w for w in works}
         proj_lab = {f"{p['name']} · {p['company'] or '个人项目'}（{p['target_role']}）": p for p in lib}
         a1, a2 = st.columns(2, gap="medium")
         pick_edu = a1.multiselect("教育经历", list(edu_lab), default=list(edu_lab), placeholder="不放")
@@ -321,7 +407,10 @@ def render_generate():
         m1.metric("文件数", stat["total"])
         m2.metric("能读取内容", int(files["readable"].sum()))
         m3.metric("推断出的技能", len(stat["by_skill"]))
-        m4.metric("文件时间", f"{stat['date_range'][0][:7]} ~ {stat['date_range'][1][:7]}")
+        m4.text_input("项目时间（可改）", key="proj_period", placeholder="例：2024.03 - 2024.08",
+                      help=f"先按文件修改时间填的（{stat['date_range'][0][:7]} ~ {stat['date_range'][1][:7]}），"
+                           "文件时间不一定是项目时间，改成实际的起止时间；写「2024.03 - 至今」也可以。"
+                           "生成的项目经历按这里的时间写")
         if len(files) >= projects.MAX_FILES:
             st.warning(f"文件太多，只扫描了前 {projects.MAX_FILES} 个，建议选更具体的子文件夹。")
 
@@ -372,27 +461,36 @@ def render_generate():
         with st.container(border=True):
             st.markdown("##### 3. 目标岗位和你的职责")
             g1, g2 = st.columns([1, 2], gap="medium")
-            role = g1.radio("目标岗位", ROLES, key="proj_role")
+            role = g1.text_input("目标岗位", key="proj_role", placeholder="例：数据分析师 / AI 应用工程师 / 商业分析",
+                                 help="自己填。选了 JD 而这里还空着，会自动填上 JD 里的岗位名。"
+                                      "项目库按这里的岗位名分组保存").strip()
             thinking = g1.checkbox("深度思考（更慢、更费 token）", value=False)
             notes = g2.text_area(
                 "你在这些项目里的职责", key="proj_notes", height=150,
-                placeholder="例：我是执行者，负责用户增长分析里的 SQL 取数和月度看板；问答助手只做了效果评测部分。\n"
-                            "可以写项目背景、时间、合作方式，有数字成果也可以写上（AI 不会自己编数字）。")
+                placeholder="自己写：你在项目里具体负责哪些部分、是执行者还是负责人、和谁合作、有哪些成果数字。\n"
+                            "AI 只按你写的范围来写，不会夸大职责，也不会自己编数字。")
+            jd = render_jd_target(role)
             if mine.empty:
                 st.warning("先在上面勾选你做过的文件。")
-            prompt, usage = projects.build_prompt(ss["proj_root"], mine, role, ss.get("proj_company", ""), notes) \
-                if not mine.empty else ("", {})
+            elif not role:
+                st.warning("先填目标岗位。")
+            prompt, usage = "", {}
+            if not mine.empty and role:
+                # 第一次读勾选文件的内容会慢一点（大 Excel / PDF），读过的有缓存
+                with st.spinner(f"正在读取勾选的 {len(mine)} 个文件的内容…"):
+                    prompt, usage = projects.build_prompt(ss["proj_root"], mine, role, ss.get("proj_company", ""),
+                                                          notes, period=ss.get("proj_period", ""), jd=jd)
             if usage:
                 st.caption(f"已勾选 {usage['files']} 个文件：{usage['summarized']} 个抽取了内容摘要，"
                            f"共列出 {usage['listed']} 个" + (f"，{usage['omitted']} 个因篇幅省略" if usage["omitted"] else "")
                            + f"；prompt 约 {usage['chars']} 字")
                 with st.expander("查看发给模型的内容"):
                     st.code(prompt, language="markdown", wrap_lines=True)
-            if st.button("✨ 生成项目描述和核心优势", type="primary", disabled=mine.empty):
+            if st.button("✨ 生成项目描述和核心优势", type="primary", disabled=mine.empty or not role):
                 with st.spinner("生成中…（深度思考模式可能要一两分钟）"):
                     try:
                         result = projects.generate(prompt, thinking=thinking)
-                        ss["proj_result"] = {"result": result, "role": role}
+                        ss["proj_result"] = {"result": result, "role": role, "jd_label": ss.get("proj_jd_label", "") if jd else ""}
                         ss["result_gen"] = ss.get("result_gen", 0) + 1
                     except Exception as e:  # noqa: BLE001
                         st.error(f"生成失败：{e}（可以去「模型设置」测试连接）")

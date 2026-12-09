@@ -117,6 +117,7 @@ CREATE TABLE IF NOT EXISTS work_experience (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   company TEXT NOT NULL,
   title TEXT DEFAULT '',        -- 职位
+  job_type TEXT DEFAULT '全职',  -- 全职 / 兼职 / 实习
   start_date TEXT DEFAULT '',
   end_date TEXT DEFAULT '',
   bullets TEXT DEFAULT '',      -- 要点，一行一条
@@ -156,7 +157,11 @@ CREATE TABLE IF NOT EXISTS real_interviews (  -- 上传的真实面试录音：�
 
 # 旧库里没有的列：(表, 列, 类型)
 MIGRATIONS = [("applications", "contact_date", "TEXT"),
-              ("applications", "phone_screen", "INTEGER DEFAULT 0")]
+              ("applications", "phone_screen", "INTEGER DEFAULT 0"),
+              ("work_experience", "job_type", "TEXT DEFAULT '全职'")]
+# 早期版本建表时用的列名 → 现在的列名（connect() 里自动 RENAME，已有数据不丢）
+RENAMES = [("education", "start", "start_date"), ("education", "end", "end_date"),
+           ("work_experience", "start", "start_date"), ("work_experience", "end", "end_date")]
 # 不算「约到面试」的环节
 NOT_INTERVIEW = {"phone_screen"}
 
@@ -175,6 +180,10 @@ def connect() -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    for table, old, new in RENAMES:
+        cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if old in cols and new not in cols:
+            conn.execute(f'ALTER TABLE {table} RENAME COLUMN "{old}" TO {new}')
     for table, col, typ in MIGRATIONS:
         if col not in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
@@ -328,7 +337,14 @@ def list_strengths() -> dict[str, list[str]]:
 PROFILE_FIELDS = {"name": "姓名", "headline": "求职意向", "phone": "电话", "email": "邮箱",
                   "wechat": "微信", "github": "GitHub", "city": "现居地"}
 EDU_FIELDS = ("school", "degree", "major", "start_date", "end_date", "note")
-WORK_FIELDS = ("company", "title", "start_date", "end_date", "bullets")
+WORK_FIELDS = ("company", "title", "job_type", "start_date", "end_date", "bullets")
+JOB_TYPES = ["全职", "兼职", "实习"]
+
+
+def work_title(w: dict) -> str:
+    """简历上显示的职位：兼职 / 实习在后面标出来，全职不标"""
+    t, k = (w.get("title") or "").strip(), (w.get("job_type") or "全职").strip()
+    return f"{t}（{k}）" if t and k and k != "全职" else (t or (k if k != "全职" else ""))
 
 
 def get_profile() -> dict[str, str]:

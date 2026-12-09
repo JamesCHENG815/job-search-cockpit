@@ -12,6 +12,8 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
+from . import db
+
 FONT = "微软雅黑"
 ACCENT = RGBColor(0x4F, 0x46, 0xE5)   # 和界面主色一致
 GRAY = RGBColor(0x55, 0x5B, 0x6E)
@@ -135,7 +137,7 @@ def build(profile: dict, education: list[dict] = (), work: list[dict] = (), proj
                      _period(e.get("start_date", ""), e.get("end_date", ""))),
              e.get("note") and b.line(e["note"], GRAY)) for e in education], bool(education)),
         "work": ("工作经历", lambda: [
-            (b.entry([w.get("company", ""), w.get("title", "")], _period(w.get("start_date", ""), w.get("end_date", ""))),
+            (b.entry([w.get("company", ""), db.work_title(w)], _period(w.get("start_date", ""), w.get("end_date", ""))),
              b.bullets(_lines(w.get("bullets")))) for w in work], bool(work)),
         "projects": ("项目经历", lambda: [
             (b.entry([p.get("name", ""), p.get("company") or "个人项目", p.get("role", "")], p.get("period", "")),

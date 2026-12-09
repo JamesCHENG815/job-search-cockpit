@@ -401,7 +401,7 @@ def resume_from_library(work: list[dict], projects: list[dict], strengths: list[
         lines = ["工作经历："]
         for w in work:
             period = "–".join(x for x in (w.get("start_date"), w.get("end_date")) if x)
-            lines.append(" · ".join(x for x in (w.get("company"), w.get("title"), period) if x))
+            lines.append(" · ".join(x for x in (w.get("company"), db.work_title(w), period) if x))
             lines += [f"- {b}" for b in (w.get("bullets") or "").splitlines() if b.strip()]
         parts.append("\n".join(lines))
     for p in projects:

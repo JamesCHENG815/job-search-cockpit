@@ -34,6 +34,7 @@ READABLE_EXTS = TEXT_EXTS | {".xlsx", ".xlsm", ".csv", ".ipynb", ".docx", ".pptx
 SKIP_DIRS = {".git", ".svn", "__pycache__", "node_modules", ".venv", "venv", ".idea", ".vscode",
              ".ipynb_checkpoints", "$recycle.bin"}
 MAX_FILES = 3000
+MAX_SUMMARY_MB = 10  # 超过这个大小的 Excel / PDF / Word 等不读内容，只给文件名和技能
 
 
 def load_skill_map() -> dict[str, str]:
@@ -81,7 +82,8 @@ def scan(folder: str | Path, skill_map: dict[str, str] | None = None) -> pd.Data
             "skill": skill_map.get(ext, ""),
             "size_kb": round(st_.st_size / 1024, 1),
             "modified": datetime.fromtimestamp(st_.st_mtime).date().isoformat(),
-            "readable": ext in READABLE_EXTS,
+            "readable": ext in READABLE_EXTS and (
+                st_.st_size <= MAX_SUMMARY_MB * 1024 * 1024 or ext in TEXT_EXTS | {".py", ".sql", ".csv"}),
         })
         if len(rows) >= MAX_FILES:
             break
@@ -172,8 +174,27 @@ def _xml_text(z: zipfile.ZipFile, names: list[str]) -> str:
     return "\n".join(parts)
 
 
+_SUMMARY_CACHE: dict[tuple, str] = {}
+
+
 def summarize_file(p: Path, n: int = 500) -> str:
-    """读得了的文件抽一段摘要；读不了返回空字符串"""
+    """读得了的文件抽一段摘要；读不了返回空字符串。
+    页面每次刷新都会重拼 prompt，大 Excel 用 openpyxl 打开要好几秒，所以按（路径, 修改时间, 大小, 长度）缓存"""
+    try:
+        st_ = p.stat()
+        key = (str(p), st_.st_mtime, st_.st_size, n)
+    except OSError:
+        return ""
+    # 大文件不读内容：几十 MB 的 Excel 打开时会把整张共享字符串表读进内存，能吃掉好几 GB 把电脑卡死。
+    # 文本类只读开头一段，不受影响
+    if st_.st_size > MAX_SUMMARY_MB * 1024 * 1024 and p.suffix.lower() not in TEXT_EXTS | {".py", ".sql", ".csv"}:
+        return ""
+    if key not in _SUMMARY_CACHE:
+        _SUMMARY_CACHE[key] = _summarize(p, n)
+    return _SUMMARY_CACHE[key]
+
+
+def _summarize(p: Path, n: int) -> str:
     ext = p.suffix.lower()
     try:
         if ext == ".py":
@@ -250,6 +271,24 @@ ROLE_GUIDE = {
         "而是写可迁移的编程、自动化、数据处理能力。"),
 }
 
+GENERIC_GUIDE = ("按这个岗位在招聘市场上最常见的能力要求来组织材料：突出和岗位直接相关的工具、方法、业务场景和产出，"
+                 "动词具体（搭建、分析、实现、推动、优化……）。核心优势写这个岗位最看重、材料里又有支撑的 3-5 项能力。")
+_ROLE_KEYWORDS = {"AI 应用工程师": ("ai", "大模型", "llm", "aigc", "agent", "智能体", "rag", "prompt", "算法", "nlp", "机器学习"),
+               "数据分析师": ("数据", "分析", "bi", "商业", "经营", "增长", "数仓", "报表", "指标")}
+
+
+def role_guide(role: str) -> str:
+    """目标岗位是用户自己填的：名字里像 AI 应用 / 数据分析的用对应写法，其他岗位用通用写法"""
+    # 英文字母前后加空格再找，避免「Retail」「Email」里的 ai 被当成 AI
+    r = " " + re.sub(r"([a-z]+)", r" \1 ", (role or "").strip().lower()) + " "
+    if role in ROLE_GUIDE:
+        return ROLE_GUIDE[role]
+    for name, words in _ROLE_KEYWORDS.items():
+        if any((f" {w} " if w.isascii() else w) in r for w in words):
+            return ROLE_GUIDE[name]
+    return GENERIC_GUIDE
+
+
 GEN_PROMPT = """你是严谨的简历顾问。请根据「用户确认是自己做的文件」和「用户的职责说明」，为目标岗位写简历里的项目经历和核心优势。
 
 ## 硬性规则
@@ -262,10 +301,13 @@ GEN_PROMPT = """你是严谨的简历顾问。请根据「用户确认是自己�
 ## 目标岗位：{role}
 {role_guide}
 
+{target}
+
 ## 基本信息
 - 项目文件夹：{folder_name}
 - 公司（推断/用户填写）：{company}
-- 文件时间范围：{date_range}
+- 项目时间（用户填写，以此为准）：{period}
+- 文件修改时间（只作参考，不等于项目时间）：{date_range}
 
 ## 用户的职责说明
 {notes}
@@ -279,15 +321,41 @@ GEN_PROMPT = """你是严谨的简历顾问。请根据「用户确认是自己�
 ## 输出
 只输出一个 JSON，不要其他文字：
 {{"projects": [{{"name": "项目名（按内容概括，可按子文件夹/主题拆成 1-4 个项目）", "company": "公司，不确定留空",
-  "period": "时间段，如 2024.03 - 2024.08，按文件时间推断", "role": "在项目中的角色，按用户说明写",
+  "period": "时间段，如 2024.03 - 2024.08：按用户填写的项目时间写，拆成多个项目时在这个范围内划分，看不出来就都用整段", "role": "在项目中的角色，按用户说明写",
   "bullets": ["3-5 条经历"]}}],
  "strengths": ["3-5 条核心优势，每条先给一个短标签再展开，如「SQL 取数与清洗：……」"],
  "skills": ["技能关键词"],
- "questions": ["为了把简历写得更具体，还需要用户补充的信息，2-4 条"]}}"""
+ "questions": ["为了把简历写得更具体，还需要用户补充的信息，2-4 条"],
+ "jd_match": {jd_match_spec}}}"""
+
+TARGET_GENERAL = """## 写法：通用版（面向市面上这类岗位的常见要求）
+不针对某一家公司。按招聘市场上「{role}」岗位最常见的要求，挑出材料里最能体现这些能力的内容来写，
+用行业通用的说法和关键词（方便过简历筛选），不要用只有某个公司内部才懂的叫法。"""
+
+TARGET_JD = """## 写法：按下面这份 JD 定制
+{jd}
+
+定制规则：
+1. 先从 JD 里提炼 5-10 条核心要求（技能、工具、业务场景、能力）。
+2. 项目经历的取舍和顺序、核心优势、技能关键词，都优先对应这些要求，尽量用 JD 里的说法。
+3. 只写材料里有支撑的内容。JD 要求但材料里没有的，不要硬写进经历，放进 jd_match 标成「缺少」。"""
+
+JD_MATCH_SPEC = ('[{{"req": "JD 里的一条核心要求", "status": "有支撑 / 部分支撑 / 缺少", '
+                 '"evidence": "对应哪段经历或哪些文件；缺少的写建议怎么补（如准备一个小项目、面试时怎么讲）"}}]')
+
+
+def period_from_files(files: pd.DataFrame) -> str:
+    """文件修改时间的范围，写成「2024.03 - 2024.08」：只是项目时间的初始猜测，界面上让用户改"""
+    dr = stats(files).get("date_range") if not files.empty else None
+    if not dr or not dr[0]:
+        return ""
+    a, b = (str(x)[:7].replace("-", ".") for x in dr)
+    return a if a == b else f"{a} - {b}"
 
 
 def build_prompt(folder: str | Path, files: pd.DataFrame, role: str, company: str, notes: str,
-                 budget: int = 12_000) -> tuple[str, dict]:
+                 budget: int = 12_000, period: str = "", jd: str = "") -> tuple[str, dict]:
+    """jd 非空就按这份 JD 定制，否则写通用版（面向市面上这类岗位的常见要求）"""
     """files 是用户确认过的文件（带 note 列）。返回 (prompt, 用量信息)。
     摘要总长受 budget 控制：先给可读且有说明/较大的文件写摘要，剩下的只列文件名，再多就只给计数。"""
     root = Path(folder)
@@ -323,9 +391,12 @@ def build_prompt(folder: str | Path, files: pd.DataFrame, role: str, company: st
                  f"按子文件夹：{st_.get('by_folder', {})}")
     dr = st_.get("date_range")
     prompt = GEN_PROMPT.format(
-        role=role, role_guide=ROLE_GUIDE.get(role, ""), folder_name=root.name, company=company or "（未知）",
-        date_range=f"{dr[0]} ~ {dr[1]}" if dr else "未知", notes=notes.strip() or "（用户没有填写，按执行者的口吻保守地写）",
-        stats=stat_text, files=text or "（无）")
+        role=role, role_guide=role_guide(role), folder_name=root.name, company=company or "（未知）",
+        date_range=f"{dr[0]} ~ {dr[1]}" if dr else "未知",
+        period=period.strip() or "（用户没填，按文件修改时间推断）", notes=notes.strip() or "（用户没有填写，按执行者的口吻保守地写）",
+        stats=stat_text, files=text or "（无）",
+        target=TARGET_JD.format(jd=jd.strip()[:6000]) if jd.strip() else TARGET_GENERAL.format(role=role),
+        jd_match_spec=JD_MATCH_SPEC.replace("{{", "{").replace("}}", "}") if jd.strip() else "[]")
     return prompt, {"files": len(files), "summarized": summarized, "listed": listed, "omitted": omitted,
                     "chars": len(prompt)}
 
@@ -343,6 +414,8 @@ def generate(prompt: str, thinking: bool = False) -> dict:
         "strengths": [str(x) for x in data.get("strengths") or []],
         "skills": [str(x) for x in data.get("skills") or []],
         "questions": [str(x) for x in data.get("questions") or []],
+        "jd_match": [{k: str(m.get(k, "") or "") for k in ("req", "status", "evidence")}
+                     for m in data.get("jd_match") or [] if isinstance(m, dict)],
     }
 
 
