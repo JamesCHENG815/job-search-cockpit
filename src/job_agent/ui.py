@@ -17,6 +17,9 @@ ACTIVE = ["已投递", "流程中"]
 WEEKDAYS = "一二三四五六日"
 # 和 .streamlit/config.toml 里的 chartCategoricalColors 对应
 METRIC_COLORS = {"沟通公司": "#4F46E5", "投递简历": "#F59E0B", "约到面试": "#10B981"}
+# 约到面试按环节展开时的颜色（中间色调，浅色 / 深色主题都看得清）
+STAGE_COLORS = {"笔试": "#8B5CF6", "业务一面": "#0EA5E9", "业务二面": "#10B981", "三面/终面": "#F59E0B",
+                "HR面": "#F43F5E"}
 PRIMARY = "#4F46E5"
 
 CSS = """
@@ -50,13 +53,38 @@ CSS = """
 .ja-tag.soon {background: rgba(245, 158, 11, .18); color: #F59E0B;}
 .ja-tag.now {background: #6366F1; color: #fff;}
 .ja-empty {opacity: .6; font-size: .9rem; padding: .4rem 0;}
+.ja-pills {display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .1rem 0 .2rem;}
+.ja-pill-label {font-size: .8rem; opacity: .6; margin-right: .1rem;}
+.ja-pill {display: inline-flex; align-items: center; gap: .4rem; padding: .22rem .7rem; border-radius: 999px;
+  font-size: .82rem; background: color-mix(in srgb, var(--c) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--c) 30%, transparent);}
+.ja-pill i {width: .55rem; height: .55rem; border-radius: 50%; background: var(--c);}
+.ja-pill b {color: var(--c); font-size: .95rem;}
 </style>
 """
 
 
+def _metric_pill_css() -> str:
+    """概览「每日动态」上方可点的合计胶囊：每个按钮用对应折线的颜色，选中时填满"""
+    rules = [
+        ".st-key-ja_metric_pills button[data-variant='pills'] {border-radius: 999px; padding: .15rem .8rem;"
+        " background: color-mix(in srgb, var(--c) 12%, transparent);"
+        " border: 1px solid color-mix(in srgb, var(--c) 35%, transparent);}",
+        ".st-key-ja_metric_pills button[data-variant='pills'] p {font-size: .85rem;}",
+        ".st-key-ja_metric_pills button[data-variant='pills'] p::before {content: ''; display: inline-block;"
+        " width: .55rem; height: .55rem; border-radius: 50%; background: var(--c); margin-right: .4rem;}",
+        ".st-key-ja_metric_pills button[aria-checked='true'] {background: var(--c); border-color: var(--c);}",
+        ".st-key-ja_metric_pills button[aria-checked='true'] p {color: #fff; font-weight: 600;}",
+        ".st-key-ja_metric_pills button[aria-checked='true'] p::before {background: #fff;}",
+    ]
+    rules += [f".st-key-ja_metric_pills button[data-variant='pills']:nth-of-type({i}) {{--c: {c};}}"
+              for i, c in enumerate(METRIC_COLORS.values(), 1)]
+    return "<style>" + "\n".join(rules) + "</style>"
+
+
 def setup() -> None:
     """每个页面开头调用：注入样式"""
-    st.html(CSS)
+    st.html(CSS + _metric_pill_css())
 
 
 def page_header(title: str, subtitle: str = "") -> None:
@@ -107,14 +135,47 @@ def collect_changes(before_df: pd.DataFrame, after_df: pd.DataFrame, cols: list[
     return out
 
 
+QUIT = "自我放弃"
+# 投递列表里「当前进度」下拉能选的值
+PROGRESS_OPTIONS = ["未进面", *db.STAGES.values(), "Offer", QUIT, "—"]
+
+
 def progress(row) -> str:
-    """当前进度：走到的最后一个环节"""
+    """当前进度：走到的最后一个环节；走到过某一环后状态改成「放弃」= 自我放弃"""
     if row["status"] == "Offer":
         return "Offer"
+    reached = any(row[c] for c in STAGE_COLS)
+    if row["status"] == "放弃" and reached:
+        return QUIT
     for c in reversed(STAGE_COLS):
         if row[c]:
             return db.STAGES[c]
     return "未进面" if row["status"] in ACTIVE else "—"
+
+
+def progress_changes(row: dict, new: str) -> dict:
+    """在投递列表里把「当前进度」改成 new 时，要写回数据库的字段（row 是改之前的一行）。
+    - 自我放弃：状态改成放弃，环节勾选不动（漏斗照样算走到过哪一步）
+    - Offer：状态改成 Offer
+    - 选某个环节：勾上它、取消它后面的环节；状态是待投递 / 已投递 / 放弃 / Offer 的改成流程中
+    - 未进面：取消全部环节；状态是放弃 / Offer 的改回已投递"""
+    if new == QUIT:
+        return {"status": "放弃"}
+    if new == "Offer":
+        return {"status": "Offer"}
+    if new == "未进面":
+        out = {c: 0 for c in STAGE_COLS}
+        if row["status"] in ("放弃", "Offer"):
+            out["status"] = "已投递"
+        return out
+    col = STAGE_BY_LABEL.get(new)
+    if col is None:  # 「—」等：不动
+        return {}
+    i = STAGE_COLS.index(col)
+    out = {col: 1, **{c: 0 for c in STAGE_COLS[i + 1:]}}
+    if row["status"] in ("待投递", "已投递", "放弃", "Offer"):
+        out["status"] = "流程中"
+    return out
 
 
 def fmt_slot(s) -> str:
@@ -139,15 +200,61 @@ def load() -> dict:
     ivs = db.interviews_df()
     df["progress"] = df.apply(progress, axis=1) if not df.empty else pd.Series(dtype=str)
     today = date.today()
+    real_ivs = ivs[~ivs["stage"].isin(db.NOT_INTERVIEW)]
     daily = {
         "沟通公司": day_counts(df["contact_date"], df["company"]),
         "投递简历": day_counts(df.loc[df["status"] != "待投递", "applied_date"]),
-        "约到面试": day_counts(ivs["booked_date"]),
+        # 约到面试 = 当天约你面试的公司数（同一家同一天约了几轮只算一家；电话面不算）
+        "约到面试": day_counts(real_ivs["booked_date"], real_ivs["company"]),
     }
     up = ivs[ivs["result"] == "待面试"].copy()
     up["ts"] = pd.to_datetime(up["scheduled_at"], errors="coerce")
     up = up[(up["ts"] >= pd.Timestamp(today)) & (up["ts"] < pd.Timestamp(today + timedelta(days=8)))]
     return {"df": df, "ivs": ivs, "daily": daily, "upcoming": up.sort_values("ts"), "today": today}
+
+
+# ---------- 转化漏斗 / 笔试 ----------
+
+# 漏斗主线（笔试不在主线里：很多岗位没有笔试）。每层 = 至少走到这一步：勾了这一环或后面任何一环都算
+FUNNEL_STEPS = [
+    ("业务一面", ["interview1", "interview2", "interview3", "hr_interview"]),
+    ("业务二面", ["interview2", "interview3", "hr_interview"]),  # 三面 / 终面并进业务二面
+    ("HR面", ["hr_interview"]),
+]
+
+
+def funnel(applied: pd.DataFrame) -> pd.DataFrame:
+    """投递 → 业务一面 → 业务二面 → HR面 → Offer：数量、相对投递的比例、相对上一步的转化率"""
+    n = len(applied)
+    rows = [("投递", n)]
+    rows += [(name, int(applied[cols].any(axis=1).sum()) if n else 0) for name, cols in FUNNEL_STEPS]
+    rows.append(("Offer", int((applied["status"] == "Offer").sum()) if n else 0))
+    out = pd.DataFrame(rows, columns=["环节", "数量"])
+    out["比例"] = out["数量"] / max(n, 1)
+    prev = out["数量"].shift(1)
+    out["转化"] = (out["数量"] / prev.where(prev > 0)).where(out.index > 0)  # 上一步是 0 时为空
+    return out
+
+
+def written_results(applied: pd.DataFrame, ivs: pd.DataFrame) -> pd.Series:
+    """有笔试的投递 → 通过 / 未通过 / 待结果（index 是投递 id）。
+    优先用面试日程里这场笔试记的结果；没记的：走到业务一面及以后算通过，状态是未通过算没过，其余待结果"""
+    w = ivs[(ivs["stage"] == "written_test") & (ivs["result"] != "取消")] if not ivs.empty else ivs
+    recorded = w.sort_values("scheduled_at").groupby("app_id")["result"].last() if not w.empty else pd.Series(dtype=str)
+    has = applied[applied["written_test"].astype(bool) | applied["id"].isin(recorded.index)]
+    later = ["interview1", "interview2", "interview3", "hr_interview"]
+    out = {}
+    for r in has.to_dict("records"):
+        res = recorded.get(r["id"])
+        if res in ("通过", "未通过"):
+            out[r["id"]] = res
+        elif any(r[c] for c in later) or r["status"] == "Offer":
+            out[r["id"]] = "通过"
+        elif r["status"] == "未通过":
+            out[r["id"]] = "未通过"
+        else:
+            out[r["id"]] = "待结果"
+    return pd.Series(out, dtype=object)
 
 
 # ---------- 面试时间线 ----------
@@ -173,7 +280,8 @@ def timeline(upcoming: pd.DataFrame, today: date, limit: int | None = None) -> N
     for r in rows.itertuples():
         ts = r.ts
         tag, cls = _countdown(ts, today)
-        meta = " · ".join(x for x in [db.STAGES.get(r.stage, r.stage), f"{ts:%H:%M}", r.mode, r.location] if x)
+        hm = "" if (ts.hour, ts.minute) == (0, 0) else f"{ts:%H:%M}"  # 只填了日期的不显示 00:00
+        meta = " · ".join(x for x in [db.STAGES.get(r.stage, r.stage), hm, r.mode, r.location] if x)
         e = html.escape
         items.append(
             f'<div class="ja-item{" today" if cls == "now" else ""}">'
@@ -183,6 +291,72 @@ def timeline(upcoming: pd.DataFrame, today: date, limit: int | None = None) -> N
             f'<span class="ja-tag {cls}">{tag}</span></div>')
     more = len(upcoming) - len(rows)
     tail = f'<div class="ja-empty">还有 {more} 场，去「面试日程」查看</div>' if more > 0 else ""
+    st.html(f'<div class="ja-tl">{"".join(items)}{tail}</div>')
+
+
+def backfill_rows(df: pd.DataFrame, ivs: pd.DataFrame) -> pd.DataFrame:
+    """按规则从投递列表的勾选推出缺的面试记录：勾了某个环节、但面试日程里没有这个环节的记录，就补一条。
+    - 约到日期：用投递日期，没有用沟通日期，再没有用记录创建日期（估算，导入前可以改）
+    - 结果：后面还有环节被勾上 / 状态是 Offer → 通过；这是最后一环且状态是未通过 → 未通过；
+      最后一环且状态是放弃（自我放弃）→ 取消；其余 → 已面待结果
+    - 面试时间留空（时间未定）"""
+    have = set(zip(ivs["app_id"], ivs["stage"])) if not ivs.empty else set()
+    out = []
+    for r in df.to_dict("records"):
+        ticked = [c for c in STAGE_COLS if r.get(c)]
+        if not ticked:
+            continue
+        booked = to_date(r.get("applied_date")) or to_date(r.get("contact_date")) or to_date(
+            str(r.get("created_at") or "")[:10])
+        for c in ticked:
+            if (r["id"], c) in have:
+                continue
+            later = STAGE_COLS[STAGE_COLS.index(c) + 1:]
+            if any(r.get(x) for x in later) or r["status"] == "Offer":
+                result = "通过"
+            elif r["status"] == "未通过":
+                result = "未通过"
+            elif r["status"] == "放弃":
+                result = "取消"
+            else:
+                result = "已面待结果"
+            out.append({"导入": True, "app_id": r["id"], "公司": r["company"], "岗位": r["position"],
+                        "stage": c, "环节": db.STAGES[c], "约到日期": booked, "结果": result})
+    return pd.DataFrame(out, columns=["导入", "app_id", "公司", "岗位", "stage", "环节", "约到日期", "结果"])
+
+
+def pending_results(ivs: pd.DataFrame, now: datetime | None = None) -> pd.DataFrame:
+    """面过了还没记结果的：时间已过但还是「待面试」，或者是「已面待结果」。按时间先后"""
+    if ivs.empty:
+        return ivs.assign(ts=pd.Series(dtype="datetime64[ns]"))
+    now = now or datetime.now()
+    out = ivs.assign(ts=pd.to_datetime(ivs["scheduled_at"], errors="coerce"))
+    past = (out["result"] == "待面试") & (out["ts"] < pd.Timestamp(now))
+    return out[past | (out["result"] == "已面待结果")].sort_values("ts")
+
+
+def result_todo(rows: pd.DataFrame, limit: int | None = None) -> None:
+    """待填结果列表：样式和 timeline() 一样，右边标「等结果」或「没记结果」"""
+    if rows.empty:
+        st.html('<div class="ja-empty">面过的都记好结果了 👍</div>')
+        return
+    shown = rows.head(limit) if limit else rows
+    e = html.escape
+    items = []
+    for r in shown.itertuples():
+        ts = r.ts
+        date_html = (f'<b>{ts:%m/%d}</b><span>周{WEEKDAYS[ts.weekday()]}</span>' if not pd.isna(ts)
+                     else "<b>—</b><span>未定</span>")
+        meta = " · ".join(x for x in [db.STAGES.get(r.stage, r.stage),
+                                       "" if pd.isna(ts) else f"{ts:%H:%M}", r.mode] if x)
+        tag = ("等结果", "soon") if r.result == "已面待结果" else ("没记结果", "")
+        items.append(
+            f'<div class="ja-item"><div class="ja-date">{date_html}</div>'
+            f'<div class="ja-main"><div class="ja-title">{e(r.company)} · {e(r.position)}</div>'
+            f'<div class="ja-meta">{e(meta)}</div></div>'
+            f'<span class="ja-tag {tag[1]}">{tag[0]}</span></div>')
+    more = len(rows) - len(shown)
+    tail = f'<div class="ja-empty">还有 {more} 场，在下面表格里看</div>' if more > 0 else ""
     st.html(f'<div class="ja-tl">{"".join(items)}{tail}</div>')
 
 

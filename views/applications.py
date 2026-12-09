@@ -57,7 +57,9 @@ with tab_list:
         cfg["company"] = st.column_config.TextColumn("公司", width="medium")
         cfg["position"] = st.column_config.TextColumn("岗位", width="medium")
         cfg["id"] = st.column_config.NumberColumn("ID", disabled=True, width="small")
-        cfg["progress"] = st.column_config.TextColumn("当前进度", disabled=True, width="small")
+        cfg["progress"] = st.column_config.SelectboxColumn(
+            "当前进度", options=ui.PROGRESS_OPTIONS, required=True, width="small",
+            help="选「自我放弃」= 状态改成放弃；选某个环节 = 勾上它（后面的环节取消）。也可以直接勾右边的环节")
         cfg["status"] = st.column_config.SelectboxColumn("状态", options=db.STATUSES, required=True)
         for c in ui.STAGE_COLS:
             cfg[c] = st.column_config.CheckboxColumn(db.STAGES[c], width="small")
@@ -78,6 +80,14 @@ with tab_list:
         b1, b2, b3, _ = st.columns([1.2, 1, 1, 3])
         if b1.button("💾 保存修改", type="primary", width="stretch"):
             all_changes = ui.collect_changes(edit_df, edited, cols)
+            # 「当前进度」改了的，换算成状态 / 环节勾选；和同一行手动改的冲突时以当前进度为准
+            before = edit_df.set_index("id")
+            for r in edited.itertuples(index=False):
+                old = before.loc[r.id]
+                if r.progress != old["progress"]:
+                    ch = ui.progress_changes(old.to_dict(), r.progress)
+                    if ch:
+                        all_changes.setdefault(int(r.id), {}).update(ch)
             for app_id, changes in all_changes.items():
                 db.update(app_id, changes)
             n_changed = len(all_changes)
@@ -233,13 +243,34 @@ with tab_import:
                 if skipped:
                     st.caption("；".join(skipped[:10]) + ("…" if len(skipped) > 10 else ""))
                 if to_import:
-                    prev = pd.DataFrame(to_import)
+                    prev = pd.DataFrame(to_import).drop(columns=["_stage_dates"], errors="ignore")
                     for c in ui.STAGE_COLS:
                         prev[c] = prev[c].astype(bool)
                     st.dataframe(prev.rename(columns=db.LABELS), width="stretch", hide_index=True)
+                    n_ticked = sum(any(r[c] for c in ui.STAGE_COLS) for r in to_import)
+                    make_iv = st.checkbox(
+                        f"同时生成面试记录（{n_ticked} 条投递勾了环节）", value=True, disabled=not n_ticked,
+                        help="每个勾上的环节记一场面试，「约到面试」才会算上。环节列里填的是日期就当面试日期，"
+                             "约到日期取它（晚于今天的取今天）；只写了「是 / ✓」的，约到日期用投递日期估算。电话面会记录，但不算约到面试")
                     if st.button(f"导入 {len(to_import)} 条", type="primary"):
-                        for r in to_import:
-                            db.add(r)
+                        added = [(db.add(r), r.get("_stage_dates", {})) for r in to_import]
+                        n_iv = 0
+                        if make_iv and n_ticked:
+                            dates = dict(added)
+                            new = db.list_df()
+                            new = new[new["id"].isin(dates)]
+                            rows = []
+                            for r in ui.backfill_rows(new, pd.DataFrame()).itertuples():
+                                d = dates[r.app_id].get(r.stage)
+                                result = r.结果
+                                if d and d >= today.isoformat() and result == "已面待结果":
+                                    result = "待面试"  # 填的面试日期还没到
+                                rows.append({"app_id": r.app_id, "stage": r.stage, "scheduled_at": d,
+                                             # 约到日期：填了面试日期就用它，但不晚于今天（还没面的，至少今天已经约到了）
+                                             "booked_date": min(d, today.isoformat()) if d else (
+                                                 r.约到日期.isoformat() if r.约到日期 else None),
+                                             "result": result, "notes": "导入 Excel 时按勾选生成"})
+                            n_iv = db.bulk_add_interviews(rows)
                         st.session_state["import_gen"] = st.session_state.get("import_gen", 0) + 1
-                        st.toast(f"已导入 {len(to_import)} 条")
+                        st.toast(f"已导入 {len(to_import)} 条" + (f"，生成 {n_iv} 条面试记录" if n_iv else ""))
                         st.rerun()
