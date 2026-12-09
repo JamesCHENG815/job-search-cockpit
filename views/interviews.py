@@ -38,7 +38,9 @@ with right.container(border=True, height=TOP_H):
     picked = a1.selectbox("哪个岗位", list(app_opts), key="iv_app",
                           help="进行中的岗位排在前面，括号里是当前进度")
     cur = pool[pool["id"] == app_opts[picked]].iloc[0]
-    nxt = labels.index(cur["progress"]) + 1 if cur["progress"] in labels else 1  # 默认下一个环节
+    # 默认下一个环节；还没进面（或只有电话面）的默认业务一面
+    nxt = (labels.index(cur["progress"]) + 1 if cur["progress"] in labels and cur["progress"] != "电话面"
+           else labels.index(db.STAGES["interview1"]))
     # 环节放在岗位旁边、表单外面：换岗位时默认环节跟着变（key 带岗位 id）
     stage = a2.selectbox("环节", labels, index=min(nxt, len(labels) - 1), key=f"iv_stage_{cur['id']}")
     with st.form("iv_form", clear_on_submit=True, border=False):
@@ -55,6 +57,42 @@ with right.container(border=True, height=TOP_H):
                              datetime.combine(iv_date, iv_time).strftime("%Y-%m-%d %H:%M"),
                              booked.isoformat() if booked else None, mode, location.strip(), iv_notes.strip())
             st.toast(f"已添加：{cur['company']} · {stage} · {iv_date:%m-%d} {iv_time:%H:%M}")
+            st.rerun()
+
+# ---------- 从投递列表的勾选补录 ----------
+backfill = ui.backfill_rows(df, ivs)
+if not backfill.empty:
+    with st.container(border=True):
+        st.markdown(f"##### 📥 从投递列表补录 · {len(backfill)} 条")
+        st.caption("投递列表里勾了环节、但这里还没有记录的，按规则生成。约到日期先用投递日期估算，可以改；"
+                   "不想要的取消「导入」。电话面也会补录，但不算进「约到面试」")
+        with st.expander("补录规则"):
+            st.markdown(
+                "- **约到日期**：投递日期 → 没有就用沟通日期 → 再没有用这条投递的创建日期\n"
+                "- **结果**：后面还有环节被勾上、或状态是 Offer → 通过；这是最后一环且状态是未通过 → 未通过；"
+                "最后一环且状态是放弃 → 取消；其余 → 已面待结果\n"
+                "- **面试时间**留空（显示「时间未定」），备注写「按勾选补录」\n"
+                "- 只新增面试记录，不改投递列表；补过的环节下次不会再出现")
+        bf = backfill.assign(约到日期=pd.to_datetime(backfill["约到日期"], errors="coerce"))
+        bf_after = st.data_editor(
+            bf, hide_index=True, width="stretch", key="bf_editor",
+            height=min(36 * (len(bf) + 1) + 3, 320),
+            disabled=["公司", "岗位", "环节"],
+            column_config={
+                "导入": st.column_config.CheckboxColumn("导入", width="small"),
+                "app_id": None, "stage": None,
+                "公司": st.column_config.TextColumn("公司", width="medium"),
+                "岗位": st.column_config.TextColumn("岗位", width="medium"),
+                "约到日期": st.column_config.DateColumn("约到日期", format="YYYY-MM-DD"),
+                "结果": st.column_config.SelectboxColumn("结果", options=db.INTERVIEW_RESULTS, required=True),
+            })
+        chosen = bf_after[bf_after["导入"]]
+        if st.button(f"📥 导入 {len(chosen)} 条", type="primary", disabled=chosen.empty):
+            n = db.bulk_add_interviews([{
+                "app_id": int(r.app_id), "stage": r.stage, "result": r.结果, "notes": "按勾选补录",
+                "booked_date": None if pd.isna(r.约到日期) else r.约到日期.strftime("%Y-%m-%d"),
+            } for r in chosen.itertuples()])
+            st.toast(f"已补录 {n} 条面试记录")
             st.rerun()
 
 with st.container(border=True):

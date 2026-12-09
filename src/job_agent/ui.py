@@ -17,6 +17,9 @@ ACTIVE = ["已投递", "流程中"]
 WEEKDAYS = "一二三四五六日"
 # 和 .streamlit/config.toml 里的 chartCategoricalColors 对应
 METRIC_COLORS = {"沟通公司": "#4F46E5", "投递简历": "#F59E0B", "约到面试": "#10B981"}
+# 约到面试按环节展开时的颜色（中间色调，浅色 / 深色主题都看得清）
+STAGE_COLORS = {"笔试": "#8B5CF6", "业务一面": "#0EA5E9", "业务二面": "#10B981", "三面/终面": "#F59E0B",
+                "HR面": "#F43F5E"}
 PRIMARY = "#4F46E5"
 
 CSS = """
@@ -61,9 +64,27 @@ CSS = """
 """
 
 
+def _metric_pill_css() -> str:
+    """概览「每日动态」上方可点的合计胶囊：每个按钮用对应折线的颜色，选中时填满"""
+    rules = [
+        ".st-key-ja_metric_pills button[data-variant='pills'] {border-radius: 999px; padding: .15rem .8rem;"
+        " background: color-mix(in srgb, var(--c) 12%, transparent);"
+        " border: 1px solid color-mix(in srgb, var(--c) 35%, transparent);}",
+        ".st-key-ja_metric_pills button[data-variant='pills'] p {font-size: .85rem;}",
+        ".st-key-ja_metric_pills button[data-variant='pills'] p::before {content: ''; display: inline-block;"
+        " width: .55rem; height: .55rem; border-radius: 50%; background: var(--c); margin-right: .4rem;}",
+        ".st-key-ja_metric_pills button[aria-checked='true'] {background: var(--c); border-color: var(--c);}",
+        ".st-key-ja_metric_pills button[aria-checked='true'] p {color: #fff; font-weight: 600;}",
+        ".st-key-ja_metric_pills button[aria-checked='true'] p::before {background: #fff;}",
+    ]
+    rules += [f".st-key-ja_metric_pills button[data-variant='pills']:nth-of-type({i}) {{--c: {c};}}"
+              for i, c in enumerate(METRIC_COLORS.values(), 1)]
+    return "<style>" + "\n".join(rules) + "</style>"
+
+
 def setup() -> None:
     """每个页面开头调用：注入样式"""
-    st.html(CSS)
+    st.html(CSS + _metric_pill_css())
 
 
 def page_header(title: str, subtitle: str = "") -> None:
@@ -179,10 +200,12 @@ def load() -> dict:
     ivs = db.interviews_df()
     df["progress"] = df.apply(progress, axis=1) if not df.empty else pd.Series(dtype=str)
     today = date.today()
+    real_ivs = ivs[~ivs["stage"].isin(db.NOT_INTERVIEW)]
     daily = {
         "沟通公司": day_counts(df["contact_date"], df["company"]),
         "投递简历": day_counts(df.loc[df["status"] != "待投递", "applied_date"]),
-        "约到面试": day_counts(ivs["booked_date"]),
+        # 约到面试 = 当天约你面试的公司数（同一家同一天约了几轮只算一家；电话面不算）
+        "约到面试": day_counts(real_ivs["booked_date"], real_ivs["company"]),
     }
     up = ivs[ivs["result"] == "待面试"].copy()
     up["ts"] = pd.to_datetime(up["scheduled_at"], errors="coerce")
@@ -257,7 +280,8 @@ def timeline(upcoming: pd.DataFrame, today: date, limit: int | None = None) -> N
     for r in rows.itertuples():
         ts = r.ts
         tag, cls = _countdown(ts, today)
-        meta = " · ".join(x for x in [db.STAGES.get(r.stage, r.stage), f"{ts:%H:%M}", r.mode, r.location] if x)
+        hm = "" if (ts.hour, ts.minute) == (0, 0) else f"{ts:%H:%M}"  # 只填了日期的不显示 00:00
+        meta = " · ".join(x for x in [db.STAGES.get(r.stage, r.stage), hm, r.mode, r.location] if x)
         e = html.escape
         items.append(
             f'<div class="ja-item{" today" if cls == "now" else ""}">'
@@ -268,6 +292,37 @@ def timeline(upcoming: pd.DataFrame, today: date, limit: int | None = None) -> N
     more = len(upcoming) - len(rows)
     tail = f'<div class="ja-empty">还有 {more} 场，去「面试日程」查看</div>' if more > 0 else ""
     st.html(f'<div class="ja-tl">{"".join(items)}{tail}</div>')
+
+
+def backfill_rows(df: pd.DataFrame, ivs: pd.DataFrame) -> pd.DataFrame:
+    """按规则从投递列表的勾选推出缺的面试记录：勾了某个环节、但面试日程里没有这个环节的记录，就补一条。
+    - 约到日期：用投递日期，没有用沟通日期，再没有用记录创建日期（估算，导入前可以改）
+    - 结果：后面还有环节被勾上 / 状态是 Offer → 通过；这是最后一环且状态是未通过 → 未通过；
+      最后一环且状态是放弃（自我放弃）→ 取消；其余 → 已面待结果
+    - 面试时间留空（时间未定）"""
+    have = set(zip(ivs["app_id"], ivs["stage"])) if not ivs.empty else set()
+    out = []
+    for r in df.to_dict("records"):
+        ticked = [c for c in STAGE_COLS if r.get(c)]
+        if not ticked:
+            continue
+        booked = to_date(r.get("applied_date")) or to_date(r.get("contact_date")) or to_date(
+            str(r.get("created_at") or "")[:10])
+        for c in ticked:
+            if (r["id"], c) in have:
+                continue
+            later = STAGE_COLS[STAGE_COLS.index(c) + 1:]
+            if any(r.get(x) for x in later) or r["status"] == "Offer":
+                result = "通过"
+            elif r["status"] == "未通过":
+                result = "未通过"
+            elif r["status"] == "放弃":
+                result = "取消"
+            else:
+                result = "已面待结果"
+            out.append({"导入": True, "app_id": r["id"], "公司": r["company"], "岗位": r["position"],
+                        "stage": c, "环节": db.STAGES[c], "约到日期": booked, "结果": result})
+    return pd.DataFrame(out, columns=["导入", "app_id", "公司", "岗位", "stage", "环节", "约到日期", "结果"])
 
 
 def pending_results(ivs: pd.DataFrame, now: datetime | None = None) -> pd.DataFrame:

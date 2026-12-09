@@ -243,13 +243,34 @@ with tab_import:
                 if skipped:
                     st.caption("；".join(skipped[:10]) + ("…" if len(skipped) > 10 else ""))
                 if to_import:
-                    prev = pd.DataFrame(to_import)
+                    prev = pd.DataFrame(to_import).drop(columns=["_stage_dates"], errors="ignore")
                     for c in ui.STAGE_COLS:
                         prev[c] = prev[c].astype(bool)
                     st.dataframe(prev.rename(columns=db.LABELS), width="stretch", hide_index=True)
+                    n_ticked = sum(any(r[c] for c in ui.STAGE_COLS) for r in to_import)
+                    make_iv = st.checkbox(
+                        f"同时生成面试记录（{n_ticked} 条投递勾了环节）", value=True, disabled=not n_ticked,
+                        help="每个勾上的环节记一场面试，「约到面试」才会算上。环节列里填的是日期就当面试日期，"
+                             "约到日期取它（晚于今天的取今天）；只写了「是 / ✓」的，约到日期用投递日期估算。电话面会记录，但不算约到面试")
                     if st.button(f"导入 {len(to_import)} 条", type="primary"):
-                        for r in to_import:
-                            db.add(r)
+                        added = [(db.add(r), r.get("_stage_dates", {})) for r in to_import]
+                        n_iv = 0
+                        if make_iv and n_ticked:
+                            dates = dict(added)
+                            new = db.list_df()
+                            new = new[new["id"].isin(dates)]
+                            rows = []
+                            for r in ui.backfill_rows(new, pd.DataFrame()).itertuples():
+                                d = dates[r.app_id].get(r.stage)
+                                result = r.结果
+                                if d and d >= today.isoformat() and result == "已面待结果":
+                                    result = "待面试"  # 填的面试日期还没到
+                                rows.append({"app_id": r.app_id, "stage": r.stage, "scheduled_at": d,
+                                             # 约到日期：填了面试日期就用它，但不晚于今天（还没面的，至少今天已经约到了）
+                                             "booked_date": min(d, today.isoformat()) if d else (
+                                                 r.约到日期.isoformat() if r.约到日期 else None),
+                                             "result": result, "notes": "导入 Excel 时按勾选生成"})
+                            n_iv = db.bulk_add_interviews(rows)
                         st.session_state["import_gen"] = st.session_state.get("import_gen", 0) + 1
-                        st.toast(f"已导入 {len(to_import)} 条")
+                        st.toast(f"已导入 {len(to_import)} 条" + (f"，生成 {n_iv} 条面试记录" if n_iv else ""))
                         st.rerun()

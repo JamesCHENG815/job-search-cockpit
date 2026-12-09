@@ -29,6 +29,7 @@ SYNONYMS = {
     "notes": ["备注", "说明", "note", "remark"],
     "next_step": ["下一步", "待办", "todo"],
     "next_date": ["下一步日期", "截止", "deadline"],
+    "phone_screen": ["电话面", "电面", "电话沟通", "电话初筛"],
     "written_test": ["笔试", "测评"],
     "interview1": ["一面", "初面"],      # 也能匹配「业务一面」和以前导出的「一面」
     "interview2": ["二面", "复面", "复试"],
@@ -43,11 +44,11 @@ STATUS_WORDS = [
     (["未通过", "不合适", "不匹配", "被否", "拒", "挂", "淘汰", "fail", "reject", "凉"], "未通过"),
     (["放弃", "不去", "取消"], "放弃"),
     (["待投", "未投", "准备投", "想投"], "待投递"),
-    (["面试", "笔试", "测评", "流程", "进行", "约面", "一面", "二面", "三面", "终面", "hr面", "ai面"], "流程中"),
+    (["面试", "笔试", "测评", "流程", "进行", "约面", "一面", "二面", "三面", "终面", "hr面", "ai面", "电话面", "电面"], "流程中"),
     (["已投", "投递", "已申请", "申请", "沟通", "已读", "未读", "筛选"], "已投递"),
 ]
 # 状态列里提到哪个环节，就把那个环节勾上
-STAGE_WORDS = {"written_test": ["笔试", "测评"], "interview1": ["一面", "初面"], "interview2": ["二面", "复试"],
+STAGE_WORDS = {"phone_screen": ["电话面", "电面"], "written_test": ["笔试", "测评"], "interview1": ["一面", "初面"], "interview2": ["二面", "复试"],
                "interview3": ["三面", "终面"], "hr_interview": ["hr面", "hr 面"]}
 # 环节列里表示"没参加"的写法："无"=没有这一环，"—"=没走到，"?"=不确定
 FALSY = {"", "否", "no", "n", "0", "false", "×", "x", "✗", "无", "未", "没有", "nan", "none", "-", "/",
@@ -124,6 +125,16 @@ def _date(v) -> str | None:
     return None if pd.isna(ts) else ts.date().isoformat()
 
 
+def _stage_date(v) -> str | None:
+    """环节列里填的是日期（如 2026-12-05、12/05、12月5日、Excel 日期）就取出来当面试日期；"是/✓/1" 这类不算"""
+    if isinstance(v, pd.Timestamp):
+        return v.date().isoformat()
+    s = _text(v)
+    if re.fullmatch(r"\d{5}(\.0)?", s) or re.search(r"\d{1,4}\s*[-/.年月]\s*\d{1,2}", s):
+        return _date(s)
+    return None
+
+
 def _status(raw: str) -> str:
     if raw in STATUSES:
         return raw
@@ -147,8 +158,11 @@ def convert(df: pd.DataFrame, mapping: dict[str, str | None]) -> tuple[list[dict
             rec[f] = _date(get(f))
         raw_status = rec["status"]
         rec["status"] = _status(raw_status) if raw_status else ("已投递" if rec["applied_date"] else "待投递")
+        rec["_stage_dates"] = {}  # 环节列里填了日期的：导入时当作这一场的面试日期
         for f in STAGES:  # 环节列：有内容且不是"否/0/×"就算参加过（填日期也算）
             rec[f] = int(_text(get(f)).lower() not in FALSY)
+            if rec[f] and (d := _stage_date(get(f))):
+                rec["_stage_dates"][f] = d
         low = raw_status.lower()
         for f, words in STAGE_WORDS.items():  # 状态写的是"二面"这类，也把环节勾上
             if any(w in low for w in words):

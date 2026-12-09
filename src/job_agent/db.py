@@ -17,6 +17,7 @@ STATUSES = ["待投递", "已投递", "流程中", "Offer", "未通过", "放弃
 
 # 面试环节：列名 -> 显示名（顺序 = 流程先后，用来算"当前进度"）
 STAGES = {
+    "phone_screen": "电话面",  # HR / 猎头的电话沟通，不算进面（进面率、漏斗、约到面试都不计）
     "written_test": "笔试",
     "interview1": "业务一面",
     "interview2": "业务二面",
@@ -154,7 +155,10 @@ CREATE TABLE IF NOT EXISTS real_interviews (  -- 上传的真实面试录音：�
 """
 
 # 旧库里没有的列：(表, 列, 类型)
-MIGRATIONS = [("applications", "contact_date", "TEXT")]
+MIGRATIONS = [("applications", "contact_date", "TEXT"),
+              ("applications", "phone_screen", "INTEGER DEFAULT 0")]
+# 不算「约到面试」的环节
+NOT_INTERVIEW = {"phone_screen"}
 
 INTERVIEW_RESULTS = ["待面试", "已面待结果", "通过", "未通过", "取消"]
 INTERVIEW_MODES = ["线上", "线下", "电话"]
@@ -233,6 +237,19 @@ def add_interview(app_id: int, stage: str, scheduled_at: str | None, booked_date
                      " status = CASE WHEN status IN ('待投递', '已投递') THEN '流程中' ELSE status END"
                      " WHERE id = ?", (_now(), int(app_id)))
         return cur.lastrowid
+
+
+def bulk_add_interviews(rows: list[dict]) -> int:
+    """批量补录面试记录（从投递列表的勾选推出来的）：只往 interviews 里加，不改投递记录。
+    rows 每条要有 app_id、stage，可选 scheduled_at / booked_date / result / mode / notes。返回加了几条"""
+    data = [(int(r["app_id"]), r["stage"], r.get("scheduled_at"), r.get("booked_date"), r.get("mode") or "",
+             r.get("result") or "待面试", r.get("notes") or "", _now())
+            for r in rows if r.get("stage") in STAGES]
+    with connect() as conn:
+        conn.executemany(
+            "INSERT INTO interviews (app_id, stage, scheduled_at, booked_date, mode, result, notes, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", data)
+    return len(data)
 
 
 def update_interview(iv_id: int, changes: dict) -> None:

@@ -46,7 +46,8 @@ k[3].metric("Offer", int((df["status"] == "Offer").sum()), **CARD)
 k = st.columns(4)
 for col, (name, s) in zip(k, daily.items()):
     y = int(s.get(today - timedelta(days=1), 0))
-    col.metric(f"今日{name}", t[name], delta=t[name] - y, help="箭头是和昨天比", **CARD)
+    col.metric(f"今日{name}", t[name], delta=t[name] - y, **CARD,
+               help="箭头是和昨天比" + ("。按公司算：同一家当天约了几轮只算一家，电话面不算" if name == "约到面试" else ""))
 k[3].metric("未来 7 天面试", len(upcoming), **CARD)
 
 # ---------- 每日动态 + 转化漏斗（两张都高，放一行） ----------
@@ -77,13 +78,23 @@ with left.container(border=True, height=ROW_TALL):
                           "指标": name, "数量": v} for (k, name), v in rows.items()])
     n_x = long["日期"].nunique()
 
-    # 这段时间的合计：彩色小胶囊，颜色和折线对应
+    # 这段时间的合计：彩色胶囊，可以点——点某一项只看这一项；点「约到面试」按环节展开
     totals = long.groupby("指标")["数量"].sum()
-    pills = "".join(
-        f'<span class="ja-pill" style="--c:{c}"><i></i>{name}<b>{int(totals.get(name, 0))}</b></span>'
-        for name, c in ui.METRIC_COLORS.items())
     span = "全部" if rng == "全部" else f"近 {n_days} 天"
-    st.html(f'<div class="ja-pills"><span class="ja-pill-label">{span}合计</span>{pills}</div>')
+    p1, p2 = st.columns([1.3, 6], vertical_alignment="center")
+    p1.caption(f"{span}合计")
+    with p2.container(key="ja_metric_pills"):
+        focus = st.pills("只看", list(ui.METRIC_COLORS), selection_mode="single", key="metric_focus",
+                         format_func=lambda n: f"{n}  {int(totals.get(n, 0))}", label_visibility="collapsed")
+    # 勾了面试环节、但面试日程里没有记录的：「约到面试」算不上，提醒去补录
+    missing = ui.backfill_rows(df, data["ivs"])
+    missing = missing[~missing["stage"].isin(db.NOT_INTERVIEW)]
+    if not missing.empty:
+        m1, m2 = st.columns([3, 1], vertical_alignment="center")
+        m1.caption(f"⚠️ 有 {missing['app_id'].nunique()} 条投递勾了面试环节、但没有面试记录"
+                   f"（共 {len(missing)} 场），「约到面试」没算上")
+        m2.page_link("views/interviews.py", label="去补录 →")
+    chart_h = (400 if weekly else 430) - (40 if not missing.empty else 0)
 
     def rgba(hex_color: str, a: float) -> str:
         h = hex_color.lstrip("#")
@@ -92,36 +103,76 @@ with left.container(border=True, height=ROW_TALL):
     x = alt.X("日期:N", sort=None, title=None,
               axis=alt.Axis(labelAngle=0 if n_x <= 14 else -45, grid=False, ticks=False, domain=False,
                             labelOverlap=True, labelPadding=8))
-    y = alt.Y("数量:Q", title=None, scale=alt.Scale(nice=True),
-              axis=alt.Axis(tickMinStep=1, domain=False, ticks=False, gridDash=[3, 4], gridOpacity=0.6))
-    color = alt.Color("指标:N", sort=list(ui.METRIC_COLORS), title=None,
-                      scale=alt.Scale(domain=list(ui.METRIC_COLORS), range=list(ui.METRIC_COLORS.values())),
-                      legend=None)
-    base = alt.Chart(long).encode(x=x, y=y)
-    # 每条线下面一层渐变面积：越往下越透明
-    areas = [
-        base.transform_filter(alt.datum.指标 == name).mark_area(
-            interpolate="monotone",
-            color=alt.Gradient(gradient="linear", x1=1, x2=1, y1=1, y2=0,
-                               stops=[alt.GradientStop(color=rgba(c, 0.0), offset=0),
-                                      alt.GradientStop(color=rgba(c, 0.28), offset=1)]))
-        for name, c in ui.METRIC_COLORS.items()]
-    lines = base.mark_line(interpolate="monotone", strokeWidth=3, strokeCap="round").encode(color=color)
-    nonzero = base.transform_filter(alt.datum.数量 > 0)
-    dots = nonzero.mark_circle(size=90 if n_x <= 40 else 45, opacity=1, stroke="white", strokeWidth=2).encode(
-        color=color)
-    labels = nonzero.mark_text(dy=-14, fontSize=12, fontWeight="bold").encode(text="数量:Q", color=color)
-    # 鼠标移到哪天：竖线 + 一次显示三个数
+    y_axis = alt.Axis(tickMinStep=1, domain=False, ticks=False, gridDash=[3, 4], gridOpacity=0.6)
     hover = alt.selection_point(fields=["日期"], nearest=True, on="pointerover", empty=False, clear="pointerout")
-    rule = alt.Chart(long).transform_pivot("指标", value="数量", groupby=["日期", "星期"]).mark_rule(
-        color="#94A3B8", strokeWidth=1.5, strokeDash=[4, 3]).encode(
-        x=x, opacity=alt.condition(hover, alt.value(0.9), alt.value(0)),
-        tooltip=["日期:N", "星期:N", *[alt.Tooltip(f"{n}:Q", title=n) for n in ui.METRIC_COLORS]],
-    ).add_params(hover)
-    st.altair_chart(
-        alt.layer(*areas, lines, rule, dots, labels).properties(height=400 if weekly else 430)
-        .configure_view(strokeWidth=0),
-        width="stretch")
+
+    if focus == "约到面试":
+        # 按环节展开：每天约到的各环节场数（堆叠柱），电话面不算
+        st.caption("约到的面试按环节拆开：每根柱子是当天约到的场数（同一家约了几轮算几场）")
+        iv_real = data["ivs"][~data["ivs"]["stage"].isin(db.NOT_INTERVIEW)].assign(
+            d=lambda v: pd.to_datetime(v["booked_date"], errors="coerce").dt.date)
+        stage_names = list(ui.STAGE_COLORS)
+        cnt = {}
+        for r in iv_real.itertuples():
+            if r.d in days:
+                k = r.d - timedelta(days=r.d.weekday()) if weekly else r.d
+                name = db.STAGES.get(r.stage, r.stage)
+                cnt[(k, name)] = cnt.get((k, name), 0) + 1
+        keys = sorted({d - timedelta(days=d.weekday()) if weekly else d for d in days})
+        by_stage = pd.DataFrame([
+            {"日期": f"{k:%m-%d}", "星期": "整周" if weekly else f"周{ui.WEEKDAYS[k.weekday()]}",
+             "环节": n, "场数": cnt.get((k, n), 0)} for k in keys for n in stage_names])
+        sums = by_stage.groupby("环节")["场数"].sum()
+        legend = "".join(
+            f'<span class="ja-pill" style="--c:{c}"><i></i>{n}<b>{int(sums.get(n, 0))}</b></span>'
+            for n, c in ui.STAGE_COLORS.items())
+        st.html(f'<div class="ja-pills">{legend}</div>')
+        bars = alt.Chart(by_stage).mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4,
+                                            size=18 if n_x <= 14 else 10 if n_x <= 31 else 6).encode(
+            x=x, y=alt.Y("sum(场数):Q", title=None, axis=y_axis),
+            color=alt.Color("环节:N", sort=stage_names, legend=None,
+                            scale=alt.Scale(domain=stage_names, range=list(ui.STAGE_COLORS.values()))),
+            order=alt.Order("环节序:Q"),
+        ).transform_calculate(环节序=f"indexof({stage_names}, datum.环节)")
+        day_total = alt.Chart(by_stage).transform_aggregate(合计="sum(场数)", groupby=["日期"]).transform_filter(
+            alt.datum.合计 > 0).mark_text(dy=-8, fontSize=12, fontWeight="bold", color=ui.text_color()).encode(
+            x=x, y="合计:Q", text="合计:Q")
+        rule = alt.Chart(by_stage).transform_pivot("环节", value="场数", groupby=["日期", "星期"]).mark_rule(
+            color="#94A3B8", strokeWidth=1.5, strokeDash=[4, 3]).encode(
+            x=x, opacity=alt.condition(hover, alt.value(0.9), alt.value(0)),
+            tooltip=["日期:N", "星期:N", *[alt.Tooltip(f"{n}:Q", title=n) for n in stage_names]],
+        ).add_params(hover)
+        st.altair_chart(alt.layer(bars, rule, day_total).properties(height=chart_h - 85)
+                        .configure_view(strokeWidth=0), width="stretch")
+    else:
+        shown = {n: c for n, c in ui.METRIC_COLORS.items() if focus in (None, n)}
+        data_l = long[long["指标"].isin(shown)]
+        y = alt.Y("数量:Q", title=None, scale=alt.Scale(nice=True), axis=y_axis)
+        color = alt.Color("指标:N", sort=list(shown), title=None, legend=None,
+                          scale=alt.Scale(domain=list(shown), range=list(shown.values())))
+        base = alt.Chart(data_l).encode(x=x, y=y)
+        # 每条线下面一层渐变面积：越往下越透明
+        areas = [
+            base.transform_filter(alt.datum.指标 == name).mark_area(
+                interpolate="monotone",
+                color=alt.Gradient(gradient="linear", x1=1, x2=1, y1=1, y2=0,
+                                   stops=[alt.GradientStop(color=rgba(c, 0.0), offset=0),
+                                          alt.GradientStop(color=rgba(c, 0.28), offset=1)]))
+            for name, c in shown.items()]
+        lines = base.mark_line(interpolate="monotone", strokeWidth=3, strokeCap="round").encode(color=color)
+        nonzero = base.transform_filter(alt.datum.数量 > 0)
+        dots = nonzero.mark_circle(size=90 if n_x <= 40 else 45, opacity=1, stroke="white",
+                                   strokeWidth=2).encode(color=color)
+        labels = nonzero.mark_text(dy=-14, fontSize=12, fontWeight="bold").encode(text="数量:Q", color=color)
+        # 鼠标移到哪天：竖线 + 一次显示各项的数
+        rule = alt.Chart(data_l).transform_pivot("指标", value="数量", groupby=["日期", "星期"]).mark_rule(
+            color="#94A3B8", strokeWidth=1.5, strokeDash=[4, 3]).encode(
+            x=x, opacity=alt.condition(hover, alt.value(0.9), alt.value(0)),
+            tooltip=["日期:N", "星期:N", *[alt.Tooltip(f"{n}:Q", title=n) for n in shown]],
+        ).add_params(hover)
+        st.altair_chart(
+            alt.layer(*areas, lines, rule, dots, labels).properties(height=chart_h).configure_view(strokeWidth=0),
+            width="stretch")
 
 with right.container(border=True, height=ROW_TALL):
     st.markdown("##### 🔻 转化漏斗")
@@ -172,7 +223,7 @@ with right.container(border=True, height=ROW_LIST):
     st.markdown("##### 🎯 当前面试进度")
     active = df[df["status"].isin(ui.ACTIVE)]
     in_iv = active[active["progress"] != "未进面"]
-    st.caption(f"还在进行中的 {len(active)} 条投递：{len(active) - len(in_iv)} 条还没进入笔试或面试，"
+    st.caption(f"还在进行中的 {len(active)} 条投递：{len(active) - len(in_iv)} 条还没进入面试流程，"
                f"{len(in_iv)} 条已在流程中（按走到的最后一步排，越往后越靠前）")
     if in_iv.empty:
         st.info("还没有走到笔试或面试的投递。在投递列表里勾上面试环节，或在面试日程里记一场面试。")
