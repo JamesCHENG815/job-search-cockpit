@@ -107,8 +107,7 @@ with left.container(border=True, height=ROW_TALL):
     hover = alt.selection_point(fields=["日期"], nearest=True, on="pointerover", empty=False, clear="pointerout")
 
     if focus == "约到面试":
-        # 按环节展开：每天约到的各环节场数（堆叠柱），电话面不算
-        st.caption("约到的面试按环节拆开：每根柱子是当天约到的场数（同一家约了几轮算几场）")
+        # 按环节展开：左边环形图看占比、右边各环节场数，下面是按时间的堆叠面积（电话面不算）
         iv_real = data["ivs"][~data["ivs"]["stage"].isin(db.NOT_INTERVIEW)].assign(
             d=lambda v: pd.to_datetime(v["booked_date"], errors="coerce").dt.date)
         stage_names = list(ui.STAGE_COLORS)
@@ -117,33 +116,57 @@ with left.container(border=True, height=ROW_TALL):
             if r.d in days:
                 k = r.d - timedelta(days=r.d.weekday()) if weekly else r.d
                 name = db.STAGES.get(r.stage, r.stage)
-                cnt[(k, name)] = cnt.get((k, name), 0) + 1
-        keys = sorted({d - timedelta(days=d.weekday()) if weekly else d for d in days})
-        by_stage = pd.DataFrame([
-            {"日期": f"{k:%m-%d}", "星期": "整周" if weekly else f"周{ui.WEEKDAYS[k.weekday()]}",
-             "环节": n, "场数": cnt.get((k, n), 0)} for k in keys for n in stage_names])
-        sums = by_stage.groupby("环节")["场数"].sum()
-        legend = "".join(
-            f'<span class="ja-pill" style="--c:{c}"><i></i>{n}<b>{int(sums.get(n, 0))}</b></span>'
-            for n, c in ui.STAGE_COLORS.items())
-        st.html(f'<div class="ja-pills">{legend}</div>')
-        bars = alt.Chart(by_stage).mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4,
-                                            size=18 if n_x <= 14 else 10 if n_x <= 31 else 6).encode(
-            x=x, y=alt.Y("sum(场数):Q", title=None, axis=y_axis),
-            color=alt.Color("环节:N", sort=stage_names, legend=None,
-                            scale=alt.Scale(domain=stage_names, range=list(ui.STAGE_COLORS.values()))),
-            order=alt.Order("环节序:Q"),
-        ).transform_calculate(环节序=f"indexof({stage_names}, datum.环节)")
-        day_total = alt.Chart(by_stage).transform_aggregate(合计="sum(场数)", groupby=["日期"]).transform_filter(
-            alt.datum.合计 > 0).mark_text(dy=-8, fontSize=12, fontWeight="bold", color=ui.text_color()).encode(
-            x=x, y="合计:Q", text="合计:Q")
-        rule = alt.Chart(by_stage).transform_pivot("环节", value="场数", groupby=["日期", "星期"]).mark_rule(
-            color="#94A3B8", strokeWidth=1.5, strokeDash=[4, 3]).encode(
-            x=x, opacity=alt.condition(hover, alt.value(0.9), alt.value(0)),
-            tooltip=["日期:N", "星期:N", *[alt.Tooltip(f"{n}:Q", title=n) for n in stage_names]],
-        ).add_params(hover)
-        st.altair_chart(alt.layer(bars, rule, day_total).properties(height=chart_h - 85)
-                        .configure_view(strokeWidth=0), width="stretch")
+                if name in ui.STAGE_COLORS:
+                    cnt[(k, name)] = cnt.get((k, name), 0) + 1
+        per_stage = {n: sum(v for (_, m), v in cnt.items() if m == n) for n in stage_names}
+        n_total = sum(per_stage.values())
+        if not n_total:
+            st.info("这段时间没有约到面试。")
+        else:
+            c1, c2 = st.columns([1, 1.3], vertical_alignment="center")
+            share = pd.DataFrame({"环节": stage_names, "场数": [per_stage[n] for n in stage_names]})
+            share = share[share["场数"] > 0]
+            share["占比"] = share["场数"] / n_total
+            arc = alt.Chart(share).encode(
+                theta=alt.Theta("场数:Q", stack=True),
+                color=alt.Color("环节:N", legend=None, sort=stage_names,
+                                scale=alt.Scale(domain=stage_names, range=list(ui.STAGE_COLORS.values()))),
+                order=alt.Order("序:Q"),
+                tooltip=["环节:N", "场数:Q", alt.Tooltip("占比:Q", format=".0%")],
+            ).transform_calculate(序=f"indexof({stage_names}, datum.环节)")
+            donut = arc.mark_arc(innerRadius=58, outerRadius=88, cornerRadius=5, padAngle=0.025)
+            center = alt.Chart(pd.DataFrame({"t": [str(n_total)], "s": ["场面试"]}))
+            big = center.mark_text(fontSize=30, fontWeight="bold", dy=-8, color=ui.text_color()).encode(text="t:N")
+            small = center.mark_text(fontSize=12, dy=18, color="#94A3B8").encode(text="s:N")
+            c1.altair_chart(alt.layer(donut, big, small).properties(height=200).configure_view(strokeWidth=0),
+                            width="stretch")
+            top = max(per_stage.values())
+            items = "".join(
+                f'<div class="ja-st"><span class="ja-st-dot" style="background:{c}"></span>'
+                f'<span class="ja-st-name">{n}</span>'
+                f'<span class="ja-st-bar"><i style="width:{per_stage[n] / top * 100:.0f}%;background:{c}"></i></span>'
+                f'<b>{per_stage[n]}</b><span class="ja-st-pct">{per_stage[n] / n_total:.0%}</span></div>'
+                for n, c in ui.STAGE_COLORS.items())
+            c2.html(f'<div class="ja-stlist">{items}</div>')
+
+            # 按时间：各环节堆叠的平滑面积
+            keys = sorted({d - timedelta(days=d.weekday()) if weekly else d for d in days})
+            trend = pd.DataFrame([
+                {"日期": f"{k:%m-%d}", "星期": "整周" if weekly else f"周{ui.WEEKDAYS[k.weekday()]}",
+                 "环节": n, "场数": cnt.get((k, n), 0)} for k in keys for n in stage_names])
+            area = alt.Chart(trend).mark_area(interpolate="monotone", opacity=0.85, line={"strokeWidth": 1.2}).encode(
+                x=x, y=alt.Y("场数:Q", stack=True, title=None, axis=y_axis),
+                color=alt.Color("环节:N", legend=None, sort=stage_names,
+                                scale=alt.Scale(domain=stage_names, range=list(ui.STAGE_COLORS.values()))),
+                order=alt.Order("序:Q"),
+            ).transform_calculate(序=f"indexof({stage_names}, datum.环节)")
+            rule = alt.Chart(trend).transform_pivot("环节", value="场数", groupby=["日期", "星期"]).mark_rule(
+                color="#94A3B8", strokeWidth=1.5, strokeDash=[4, 3]).encode(
+                x=x, opacity=alt.condition(hover, alt.value(0.9), alt.value(0)),
+                tooltip=["日期:N", "星期:N", *[alt.Tooltip(f"{n}:Q", title=n) for n in stage_names]],
+            ).add_params(hover)
+            st.altair_chart(alt.layer(area, rule).properties(height=max(chart_h - 250, 120))
+                            .configure_view(strokeWidth=0), width="stretch")
     else:
         shown = {n: c for n, c in ui.METRIC_COLORS.items() if focus in (None, n)}
         data_l = long[long["指标"].isin(shown)]

@@ -60,6 +60,14 @@ CSS = """
   border: 1px solid color-mix(in srgb, var(--c) 30%, transparent);}
 .ja-pill i {width: .55rem; height: .55rem; border-radius: 50%; background: var(--c);}
 .ja-pill b {color: var(--c); font-size: .95rem;}
+.ja-stlist {display: flex; flex-direction: column; gap: .55rem; padding-right: .3rem;}
+.ja-st {display: grid; grid-template-columns: .6rem 4.6rem 1fr 1.6rem 2.4rem; align-items: center; gap: .5rem;
+  font-size: .88rem;}
+.ja-st-dot {width: .6rem; height: .6rem; border-radius: 50%;}
+.ja-st-bar {height: .45rem; border-radius: 999px; background: rgba(148, 163, 184, .18); overflow: hidden;}
+.ja-st-bar i {display: block; height: 100%; border-radius: 999px;}
+.ja-st b {text-align: right; font-size: .95rem;}
+.ja-st-pct {text-align: right; opacity: .55; font-size: .8rem;}
 </style>
 """
 
@@ -73,8 +81,10 @@ def _metric_pill_css() -> str:
         ".st-key-ja_metric_pills button[data-variant='pills'] p {font-size: .85rem;}",
         ".st-key-ja_metric_pills button[data-variant='pills'] p::before {content: ''; display: inline-block;"
         " width: .55rem; height: .55rem; border-radius: 50%; background: var(--c); margin-right: .4rem;}",
-        ".st-key-ja_metric_pills button[aria-checked='true'] {background: var(--c); border-color: var(--c);}",
-        ".st-key-ja_metric_pills button[aria-checked='true'] p {color: #fff; font-weight: 600;}",
+        # Streamlit 自己的选中样式（主色浅底）优先级更高，这里要 !important 才盖得住
+        ".st-key-ja_metric_pills button[aria-checked='true'] {background: var(--c) !important;"
+        " border-color: var(--c) !important; box-shadow: 0 2px 8px color-mix(in srgb, var(--c) 35%, transparent);}",
+        ".st-key-ja_metric_pills button[aria-checked='true'] p {color: #fff !important; font-weight: 600;}",
         ".st-key-ja_metric_pills button[aria-checked='true'] p::before {background: #fff;}",
     ]
     rules += [f".st-key-ja_metric_pills button[data-variant='pills']:nth-of-type({i}) {{--c: {c};}}"
