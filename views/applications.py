@@ -57,7 +57,9 @@ with tab_list:
         cfg["company"] = st.column_config.TextColumn("公司", width="medium")
         cfg["position"] = st.column_config.TextColumn("岗位", width="medium")
         cfg["id"] = st.column_config.NumberColumn("ID", disabled=True, width="small")
-        cfg["progress"] = st.column_config.TextColumn("当前进度", disabled=True, width="small")
+        cfg["progress"] = st.column_config.SelectboxColumn(
+            "当前进度", options=ui.PROGRESS_OPTIONS, required=True, width="small",
+            help="选「自我放弃」= 状态改成放弃；选某个环节 = 勾上它（后面的环节取消）。也可以直接勾右边的环节")
         cfg["status"] = st.column_config.SelectboxColumn("状态", options=db.STATUSES, required=True)
         for c in ui.STAGE_COLS:
             cfg[c] = st.column_config.CheckboxColumn(db.STAGES[c], width="small")
@@ -78,6 +80,14 @@ with tab_list:
         b1, b2, b3, _ = st.columns([1.2, 1, 1, 3])
         if b1.button("💾 保存修改", type="primary", width="stretch"):
             all_changes = ui.collect_changes(edit_df, edited, cols)
+            # 「当前进度」改了的，换算成状态 / 环节勾选；和同一行手动改的冲突时以当前进度为准
+            before = edit_df.set_index("id")
+            for r in edited.itertuples(index=False):
+                old = before.loc[r.id]
+                if r.progress != old["progress"]:
+                    ch = ui.progress_changes(old.to_dict(), r.progress)
+                    if ch:
+                        all_changes.setdefault(int(r.id), {}).update(ch)
             for app_id, changes in all_changes.items():
                 db.update(app_id, changes)
             n_changed = len(all_changes)

@@ -1,4 +1,6 @@
 """概览：指标卡片、接下来的面试、每日动态、面试进度和转化漏斗"""
+import os
+import re
 from datetime import timedelta
 
 import altair as alt
@@ -33,22 +35,24 @@ n_interview = int(applied[ui.INTERVIEW_COLS].any(axis=1).sum()) if n_applied els
 week_start = today - timedelta(days=today.weekday())
 n_week = int(sum(v for d, v in daily["投递简历"].items() if d >= week_start))
 
+CARD = {"border": True, "height": 156}  # 8 个指标卡片一样高，有没有箭头那行都不变
 k = st.columns(4)
-k[0].metric("已投递", n_applied, delta=f"本周 +{n_week}" if n_week else None, delta_color="off", border=True)
-k[1].metric("流程中", int((df["status"] == "流程中").sum()), border=True)
+k[0].metric("已投递", n_applied, delta=f"本周 +{n_week}" if n_week else None, delta_color="off", **CARD)
+k[1].metric("流程中", int((df["status"] == "流程中").sum()), **CARD)
 k[2].metric("进面率", f"{n_interview / n_applied:.0%}" if n_applied else "—",
-            help="投递后至少进到业务一面的比例", border=True)
-k[3].metric("Offer", int((df["status"] == "Offer").sum()), border=True)
+            help="投递后至少进到业务一面的比例", **CARD)
+k[3].metric("Offer", int((df["status"] == "Offer").sum()), **CARD)
 
 k = st.columns(4)
 for col, (name, s) in zip(k, daily.items()):
     y = int(s.get(today - timedelta(days=1), 0))
-    col.metric(f"今日{name}", t[name], delta=t[name] - y, help="箭头是和昨天比", border=True)
-k[3].metric("未来 7 天面试", len(upcoming), border=True)
+    col.metric(f"今日{name}", t[name], delta=t[name] - y, help="箭头是和昨天比", **CARD)
+k[3].metric("未来 7 天面试", len(upcoming), **CARD)
 
-# ---------- 每日动态 + 接下来的面试 ----------
+# ---------- 每日动态 + 转化漏斗（两张都高，放一行） ----------
+ROW_TALL, ROW_LIST = 590, 360
 left, right = st.columns([3, 2], gap="medium")
-with left.container(border=True, height=500):
+with left.container(border=True, height=ROW_TALL):
     h1, h2 = st.columns([1, 1], vertical_alignment="center")
     h1.markdown("##### 📈 每日动态")
     rng = h2.segmented_control("范围", [7, 14, 30, "全部"], default=14,
@@ -72,51 +76,56 @@ with left.container(border=True, height=500):
     long = pd.DataFrame([{"日期": f"{k:%m-%d}", "星期": "整周" if weekly else f"周{ui.WEEKDAYS[k.weekday()]}",
                           "指标": name, "数量": v} for (k, name), v in rows.items()])
     n_x = long["日期"].nunique()
+
+    # 这段时间的合计：彩色小胶囊，颜色和折线对应
+    totals = long.groupby("指标")["数量"].sum()
+    pills = "".join(
+        f'<span class="ja-pill" style="--c:{c}"><i></i>{name}<b>{int(totals.get(name, 0))}</b></span>'
+        for name, c in ui.METRIC_COLORS.items())
+    span = "全部" if rng == "全部" else f"近 {n_days} 天"
+    st.html(f'<div class="ja-pills"><span class="ja-pill-label">{span}合计</span>{pills}</div>')
+
+    def rgba(hex_color: str, a: float) -> str:
+        h = hex_color.lstrip("#")
+        return f"rgba({int(h[0:2], 16)}, {int(h[2:4], 16)}, {int(h[4:6], 16)}, {a})"
+
+    x = alt.X("日期:N", sort=None, title=None,
+              axis=alt.Axis(labelAngle=0 if n_x <= 14 else -45, grid=False, ticks=False, domain=False,
+                            labelOverlap=True, labelPadding=8))
+    y = alt.Y("数量:Q", title=None, scale=alt.Scale(nice=True),
+              axis=alt.Axis(tickMinStep=1, domain=False, ticks=False, gridDash=[3, 4], gridOpacity=0.6))
+    color = alt.Color("指标:N", sort=list(ui.METRIC_COLORS), title=None,
+                      scale=alt.Scale(domain=list(ui.METRIC_COLORS), range=list(ui.METRIC_COLORS.values())),
+                      legend=None)
+    base = alt.Chart(long).encode(x=x, y=y)
+    # 每条线下面一层渐变面积：越往下越透明
+    areas = [
+        base.transform_filter(alt.datum.指标 == name).mark_area(
+            interpolate="monotone",
+            color=alt.Gradient(gradient="linear", x1=1, x2=1, y1=1, y2=0,
+                               stops=[alt.GradientStop(color=rgba(c, 0.0), offset=0),
+                                      alt.GradientStop(color=rgba(c, 0.28), offset=1)]))
+        for name, c in ui.METRIC_COLORS.items()]
+    lines = base.mark_line(interpolate="monotone", strokeWidth=3, strokeCap="round").encode(color=color)
+    nonzero = base.transform_filter(alt.datum.数量 > 0)
+    dots = nonzero.mark_circle(size=90 if n_x <= 40 else 45, opacity=1, stroke="white", strokeWidth=2).encode(
+        color=color)
+    labels = nonzero.mark_text(dy=-14, fontSize=12, fontWeight="bold").encode(text="数量:Q", color=color)
+    # 鼠标移到哪天：竖线 + 一次显示三个数
+    hover = alt.selection_point(fields=["日期"], nearest=True, on="pointerover", empty=False, clear="pointerout")
+    rule = alt.Chart(long).transform_pivot("指标", value="数量", groupby=["日期", "星期"]).mark_rule(
+        color="#94A3B8", strokeWidth=1.5, strokeDash=[4, 3]).encode(
+        x=x, opacity=alt.condition(hover, alt.value(0.9), alt.value(0)),
+        tooltip=["日期:N", "星期:N", *[alt.Tooltip(f"{n}:Q", title=n) for n in ui.METRIC_COLORS]],
+    ).add_params(hover)
     st.altair_chart(
-        alt.Chart(long).mark_line(
-            strokeWidth=2.5,
-            point=alt.OverlayMarkDef(size=45 if n_x <= 40 else 25, filled=True),
-        ).encode(
-            x=alt.X("日期:N", sort=None, title=None,
-                    axis=alt.Axis(labelAngle=0 if n_x <= 14 else -45, grid=False, ticks=False,
-                                  labelOverlap=True)),
-            y=alt.Y("数量:Q", title=None, axis=alt.Axis(tickMinStep=1, domain=False, ticks=False)),
-            color=alt.Color("指标:N", sort=list(ui.METRIC_COLORS), title=None,
-                            scale=alt.Scale(domain=list(ui.METRIC_COLORS), range=list(ui.METRIC_COLORS.values())),
-                            legend=alt.Legend(orient="top", symbolType="circle")),
-            tooltip=["日期", "星期", "指标", "数量"],
-        ).properties(height=340 if weekly else 370),
+        alt.layer(*areas, lines, rule, dots, labels).properties(height=400 if weekly else 430)
+        .configure_view(strokeWidth=0),
         width="stretch")
 
-with right.container(border=True, height=500):
-    h1, h2 = st.columns([3, 2], vertical_alignment="center")
-    h1.markdown("##### 📅 接下来的面试")
-    h2.page_link("views/interviews.py", label="全部日程 →")
-    ui.timeline(upcoming, today, limit=5)
-
-# ---------- 面试进度 + 转化漏斗 ----------
-left, right = st.columns(2, gap="medium")
-with left.container(border=True):
-    st.markdown("##### 🎯 当前面试进度")
-    st.caption("已投递 / 流程中的岗位，各自走到了哪一步")
-    order = ["未进面", *db.STAGES.values()]
-    active = df[df["status"].isin(ui.ACTIVE)]
-    prog = active["progress"].value_counts().reindex(order, fill_value=0).rename_axis("进度").reset_index(
-        name="岗位数")
-    bars = alt.Chart(prog).encode(
-        y=alt.Y("进度:N", sort=order, title=None, axis=alt.Axis(ticks=False, domain=False)),
-        x=alt.X("岗位数:Q", title=None, axis=None),
-        tooltip=["进度", "岗位数"])
-    st.altair_chart(
-        (bars.mark_bar(cornerRadiusEnd=4, height=18).encode(
-            color=alt.condition(alt.datum.进度 == "未进面", alt.value("#A3A9C2"), alt.value(ui.PRIMARY)))
-         + bars.mark_text(align="left", dx=5, color=ui.text_color()).encode(text="岗位数:Q")).properties(height=300),
-        width="stretch")
-
-with right.container(border=True):
+with right.container(border=True, height=ROW_TALL):
     st.markdown("##### 🔻 转化漏斗")
-    st.caption("每一步 = 至少走到这一步的投递（三面 / 终面算进业务二面）。括号里是占投递的比例，"
-               "「转化」是从上一步走到这一步的比例")
+    st.caption("每层 = 至少走到这一步（三面 / 终面算进业务二面）；括号是占投递的比例，「转化」是较上一步")
     funnel = ui.funnel(applied)
     funnel["标签"] = funnel.apply(
         lambda r: f"{r['数量']}（{r['比例']:.0%}）" + ("" if pd.isna(r["转化"]) else f"　转化 {r['转化']:.0%}"), axis=1)
@@ -144,32 +153,95 @@ with right.container(border=True):
         rate = f"{passed / done:.0%}" if done else "—"
         st.markdown(f"有笔试 **{len(wr)}** 条 · 通过 **{passed}** · 未通过 **{failed}** · 待结果 **{pending}**"
                     f"　笔试通过率 **{rate}**")
-        st.caption(f"通过率只算出了结果的。笔试通过后进业务一面 {n_next} / {passed}。"
-                   "结果以面试日程里记的为准；没记的，走到业务一面算通过，状态是未通过算没过")
+        st.caption(f"笔试通过后进业务一面 {n_next} / {passed}",
+                   help="通过率只算出了结果的。结果以面试日程里记的为准；没记的，走到业务一面算通过，状态是未通过算没过")
         with st.popover("看是哪几条"):
             names = applied.set_index("id").loc[wr.index, ["company", "position"]]
             st.dataframe(pd.DataFrame({"公司": names["company"], "岗位": names["position"], "笔试": wr.values}),
                          hide_index=True, width="stretch")
 
+# ---------- 接下来的面试 + 当前面试进度（两张都是列表，放一行） ----------
+left, right = st.columns(2, gap="medium")
+with left.container(border=True, height=ROW_LIST):
+    h1, h2 = st.columns([3, 2], vertical_alignment="center")
+    h1.markdown("##### 📅 接下来的面试")
+    h2.page_link("views/interviews.py", label="全部日程 →")
+    ui.timeline(upcoming, today, limit=4)
+
+with right.container(border=True, height=ROW_LIST):
+    st.markdown("##### 🎯 当前面试进度")
+    active = df[df["status"].isin(ui.ACTIVE)]
+    in_iv = active[active["progress"] != "未进面"]
+    st.caption(f"还在进行中的 {len(active)} 条投递：{len(active) - len(in_iv)} 条还没进入笔试或面试，"
+               f"{len(in_iv)} 条已在流程中（按走到的最后一步排，越往后越靠前）")
+    if in_iv.empty:
+        st.info("还没有走到笔试或面试的投递。在投递列表里勾上面试环节，或在面试日程里记一场面试。")
+    else:
+        rank = {name: i for i, name in enumerate(db.STAGES.values())}
+        nxt = upcoming.groupby("app_id")["scheduled_at"].first() if not upcoming.empty else pd.Series(dtype=str)
+        tbl = in_iv.assign(_r=in_iv["progress"].map(rank)).sort_values(["_r", "id"], ascending=[False, True])
+        st.dataframe(pd.DataFrame({
+            "进度": tbl["progress"].values,
+            "公司": tbl["company"].values,
+            "岗位": tbl["position"].values,
+            "下一场面试": [ui.fmt_slot(nxt[i]) if i in nxt.index else "—" for i in tbl["id"]],
+        }), hide_index=True, width="stretch", height=min(36 * (len(tbl) + 1) + 2, 220))
+
 # ---------- 按简历版本 / 渠道 ----------
+def short_names(names: pd.Index) -> pd.Index:
+    """简历文件名太长：去掉扩展名、结尾的「_简历」，以及大多数版本共有的开头（如「姓名_」）"""
+    stems = [re.sub(r"\.(pdf|docx?|md)$", "", n, flags=re.I) for n in names]
+    heads = pd.Series([n.split("_", 1)[0] + "_" for n in stems if "_" in n])
+    head = heads.mode()[0] if not heads.empty else ""
+    if not head or (heads == head).sum() < len(stems) / 2:  # 不到一半的版本有这个开头，就不去
+        head = ""
+    out = []
+    for n in stems:
+        if n != "（未填）":
+            if head and n.startswith(head) and len(n) > len(head):
+                n = n[len(head):]
+            n = re.sub(r"[_\-]?简历$", "", n) or n
+        out.append(n)
+    return pd.Index(out)
+
+
 def rate_table(by: str) -> pd.DataFrame:
     g = applied.assign(进面=applied[ui.INTERVIEW_COLS].any(axis=1)).groupby(
         applied[by].fillna("").replace("", "（未填）"))
-    t = pd.DataFrame({"投递数": g.size(), "进面数": g["进面"].sum().astype(int)})
-    t["进面率"] = t["进面数"] / t["投递数"]
-    return t.sort_values("投递数", ascending=False).rename_axis(db.LABELS[by])
+    t = pd.DataFrame({"投递": g.size(), "进面": g["进面"].sum().astype(int)})
+    t["进面率"] = t["进面"] / t["投递"] * 100
+    # 有进面的排前面，再按投递数
+    return t.sort_values(["进面", "投递"], ascending=False)
 
 
-rate_cfg = {"进面率": st.column_config.ProgressColumn("进面率", format="percent", min_value=0, max_value=1)}
+def rate_view(t: pd.DataFrame, name: str, height: int, name_width: str = "medium"):
+    st.dataframe(
+        t.rename_axis(name).reset_index(), hide_index=True, width="stretch", height=height,
+        column_config={
+            name: st.column_config.TextColumn(name, width=name_width),
+            "投递": st.column_config.NumberColumn("投递", width="small"),
+            "进面": st.column_config.NumberColumn("进面", width="small"),
+            "进面率": st.column_config.ProgressColumn("进面率", format="%.0f%%", min_value=0, max_value=100,
+                                                   width="small"),
+        })
+
+
 if n_applied:
-    # 简历版本名字长、种类多：单独占一整行，表格高度跟着行数走
     by_resume = rate_table("resume_version")
-    with st.container(border=True):
+    by_resume.index = short_names(by_resume.index)
+    by_resume = by_resume.groupby(level=0, sort=False).sum().assign(
+        进面率=lambda t: t["进面"] / t["投递"] * 100)  # 缩短后同名的版本合并
+    by_channel = rate_table("channel")
+    # 两张表一样高：跟着行数多的那张走，最多 300（再多就在表里滚动）
+    table_h = min(36 * (max(len(by_resume), len(by_channel)) + 1) + 3, 300)
+    left, right = st.columns([3, 2], gap="medium")
+    with left.container(border=True, height=table_h + 140):
         st.markdown("##### 📄 按简历版本")
-        st.dataframe(by_resume, width="stretch", column_config=rate_cfg,
-                     height=min(36 * (len(by_resume) + 1) + 3, 560))
-    with st.container(border=True):
+        few = int((by_resume["投递"] < 3).sum())
+        st.caption(f"共 {len(by_resume)} 个版本，有进面的排在前面"
+                   + (f"；{few} 个版本投递不到 3 份，进面率仅供参考" if few else ""))
+        rate_view(by_resume, "简历版本", table_h)
+    with right.container(border=True, height=table_h + 140):
         st.markdown("##### 🧭 按渠道")
-        by_channel = rate_table("channel")
-        st.dataframe(by_channel, width="stretch", column_config=rate_cfg,
-                     height=36 * (len(by_channel) + 1) + 3)
+        st.caption(f"共 {len(by_channel)} 个渠道")
+        rate_view(by_channel, "渠道", min(36 * (len(by_channel) + 1) + 3, table_h), name_width="small")

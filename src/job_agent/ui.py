@@ -50,6 +50,13 @@ CSS = """
 .ja-tag.soon {background: rgba(245, 158, 11, .18); color: #F59E0B;}
 .ja-tag.now {background: #6366F1; color: #fff;}
 .ja-empty {opacity: .6; font-size: .9rem; padding: .4rem 0;}
+.ja-pills {display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .1rem 0 .2rem;}
+.ja-pill-label {font-size: .8rem; opacity: .6; margin-right: .1rem;}
+.ja-pill {display: inline-flex; align-items: center; gap: .4rem; padding: .22rem .7rem; border-radius: 999px;
+  font-size: .82rem; background: color-mix(in srgb, var(--c) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--c) 30%, transparent);}
+.ja-pill i {width: .55rem; height: .55rem; border-radius: 50%; background: var(--c);}
+.ja-pill b {color: var(--c); font-size: .95rem;}
 </style>
 """
 
@@ -107,14 +114,47 @@ def collect_changes(before_df: pd.DataFrame, after_df: pd.DataFrame, cols: list[
     return out
 
 
+QUIT = "自我放弃"
+# 投递列表里「当前进度」下拉能选的值
+PROGRESS_OPTIONS = ["未进面", *db.STAGES.values(), "Offer", QUIT, "—"]
+
+
 def progress(row) -> str:
-    """当前进度：走到的最后一个环节"""
+    """当前进度：走到的最后一个环节；走到过某一环后状态改成「放弃」= 自我放弃"""
     if row["status"] == "Offer":
         return "Offer"
+    reached = any(row[c] for c in STAGE_COLS)
+    if row["status"] == "放弃" and reached:
+        return QUIT
     for c in reversed(STAGE_COLS):
         if row[c]:
             return db.STAGES[c]
     return "未进面" if row["status"] in ACTIVE else "—"
+
+
+def progress_changes(row: dict, new: str) -> dict:
+    """在投递列表里把「当前进度」改成 new 时，要写回数据库的字段（row 是改之前的一行）。
+    - 自我放弃：状态改成放弃，环节勾选不动（漏斗照样算走到过哪一步）
+    - Offer：状态改成 Offer
+    - 选某个环节：勾上它、取消它后面的环节；状态是待投递 / 已投递 / 放弃 / Offer 的改成流程中
+    - 未进面：取消全部环节；状态是放弃 / Offer 的改回已投递"""
+    if new == QUIT:
+        return {"status": "放弃"}
+    if new == "Offer":
+        return {"status": "Offer"}
+    if new == "未进面":
+        out = {c: 0 for c in STAGE_COLS}
+        if row["status"] in ("放弃", "Offer"):
+            out["status"] = "已投递"
+        return out
+    col = STAGE_BY_LABEL.get(new)
+    if col is None:  # 「—」等：不动
+        return {}
+    i = STAGE_COLS.index(col)
+    out = {col: 1, **{c: 0 for c in STAGE_COLS[i + 1:]}}
+    if row["status"] in ("待投递", "已投递", "放弃", "Offer"):
+        out["status"] = "流程中"
+    return out
 
 
 def fmt_slot(s) -> str:
@@ -227,6 +267,41 @@ def timeline(upcoming: pd.DataFrame, today: date, limit: int | None = None) -> N
             f'<span class="ja-tag {cls}">{tag}</span></div>')
     more = len(upcoming) - len(rows)
     tail = f'<div class="ja-empty">还有 {more} 场，去「面试日程」查看</div>' if more > 0 else ""
+    st.html(f'<div class="ja-tl">{"".join(items)}{tail}</div>')
+
+
+def pending_results(ivs: pd.DataFrame, now: datetime | None = None) -> pd.DataFrame:
+    """面过了还没记结果的：时间已过但还是「待面试」，或者是「已面待结果」。按时间先后"""
+    if ivs.empty:
+        return ivs.assign(ts=pd.Series(dtype="datetime64[ns]"))
+    now = now or datetime.now()
+    out = ivs.assign(ts=pd.to_datetime(ivs["scheduled_at"], errors="coerce"))
+    past = (out["result"] == "待面试") & (out["ts"] < pd.Timestamp(now))
+    return out[past | (out["result"] == "已面待结果")].sort_values("ts")
+
+
+def result_todo(rows: pd.DataFrame, limit: int | None = None) -> None:
+    """待填结果列表：样式和 timeline() 一样，右边标「等结果」或「没记结果」"""
+    if rows.empty:
+        st.html('<div class="ja-empty">面过的都记好结果了 👍</div>')
+        return
+    shown = rows.head(limit) if limit else rows
+    e = html.escape
+    items = []
+    for r in shown.itertuples():
+        ts = r.ts
+        date_html = (f'<b>{ts:%m/%d}</b><span>周{WEEKDAYS[ts.weekday()]}</span>' if not pd.isna(ts)
+                     else "<b>—</b><span>未定</span>")
+        meta = " · ".join(x for x in [db.STAGES.get(r.stage, r.stage),
+                                       "" if pd.isna(ts) else f"{ts:%H:%M}", r.mode] if x)
+        tag = ("等结果", "soon") if r.result == "已面待结果" else ("没记结果", "")
+        items.append(
+            f'<div class="ja-item"><div class="ja-date">{date_html}</div>'
+            f'<div class="ja-main"><div class="ja-title">{e(r.company)} · {e(r.position)}</div>'
+            f'<div class="ja-meta">{e(meta)}</div></div>'
+            f'<span class="ja-tag {tag[1]}">{tag[0]}</span></div>')
+    more = len(rows) - len(shown)
+    tail = f'<div class="ja-empty">还有 {more} 场，在下面表格里看</div>' if more > 0 else ""
     st.html(f'<div class="ja-tl">{"".join(items)}{tail}</div>')
 
 
