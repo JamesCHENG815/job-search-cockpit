@@ -32,10 +32,13 @@ def settings() -> dict:
         "api_key": os.getenv("LLM_API_KEY", "").strip() or ("ollama" if provider == "ollama" else ""),
         # 识别截图用的模型；qwen3.7-plus 本身能看图，留空就用 LLM_MODEL
         "vision_model": os.getenv("LLM_VISION_MODEL", "").strip(),
+        # 面试录音转文字用的模型（只有千问 / 百炼有）；留空用 qwen3-asr-flash
+        "asr_model": os.getenv("LLM_ASR_MODEL", "").strip() or ("qwen3-asr-flash" if provider == "qwen" else ""),
     }
 
 
-def chat(messages: list[dict], temperature: float = 0.3, *, vision: bool = False, thinking: bool = True) -> str:
+def chat(messages: list[dict], temperature: float = 0.3, *, vision: bool = False, thinking: bool = True,
+         model: str | None = None) -> str:
     """vision=True 时用 LLM_VISION_MODEL（没填就用 LLM_MODEL）；
     thinking=False 关掉千问的思考模式，简单提取任务能省不少输出 token。"""
     s = settings()
@@ -43,7 +46,7 @@ def chat(messages: list[dict], temperature: float = 0.3, *, vision: bool = False
         raise RuntimeError("没有配置 LLM_API_KEY，请在 .env 里填写（用 ollama 可以不填）")
     if not s["base_url"] or not s["model"]:
         raise RuntimeError(f"未知的 LLM_PROVIDER={s['provider']}，请在 .env 里填 LLM_BASE_URL 和 LLM_MODEL")
-    model = s["model"]
+    model = model or s["model"]
     if vision:
         if s["vision_model"]:
             model = s["vision_model"]
@@ -56,6 +59,16 @@ def chat(messages: list[dict], temperature: float = 0.3, *, vision: bool = False
     text = resp.choices[0].message.content or ""
     # 去掉推理模型（qwen3 / deepseek-r1）输出的思考过程
     return re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+
+
+def transcribe(audio: bytes, mime: str = "audio/mpeg") -> str:
+    """一段音频（≤ 5 分钟、≤ 10 MB）转文字，用 LLM_ASR_MODEL（默认 qwen3-asr-flash）"""
+    asr = settings()["asr_model"]
+    if not asr:
+        raise RuntimeError("录音转文字要用千问：把 LLM_PROVIDER 换成 qwen，或在 .env 里填 LLM_ASR_MODEL；也可以直接上传转写好的文字稿")
+    data = f"data:{mime};base64,{base64.b64encode(audio).decode()}"
+    content = [{"type": "input_audio", "input_audio": {"data": data}}]
+    return chat([{"role": "user", "content": content}], temperature=0, model=asr)
 
 
 def parse_json(text: str) -> dict:

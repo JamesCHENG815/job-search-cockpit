@@ -23,11 +23,15 @@ pages = {
         st.Page("views/resume_library.py", title="项目库", icon=":material/folder_special:"),
         st.Page("views/resume_assemble.py", title="组装简历", icon=":material/description:"),
         st.Page("views/skill_map.py", title="后缀 → 技能", icon=":material/category:"),
-        # 后续模块：AI 模拟面试
+    ],
+    "面试": [
+        st.Page("views/mock_interview.py", title="AI 模拟面试", icon=":material/record_voice_over:"),
+        st.Page("views/mock_history.py", title="面试记录", icon=":material/history:"),
+        st.Page("views/recordings.py", title="面试录音复盘", icon=":material/mic:"),
     ],
     "设置": [
         st.Page("views/settings.py", title="模型设置", icon=":material/tune:"),
     ],
 }
-resume_ui.keep_state()  # 切页面时保住「生成项目描述」页的输入和生成结果
+resume_ui.keep_state()  # 切页面时保住「生成项目描述」「AI 模拟面试」页的输入
 st.navigation(pages).run()

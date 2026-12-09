@@ -25,13 +25,17 @@ app.py                入口，st.navigation 分组注册页面（新模块在�
 views/dashboard.py    概览：指标卡片、接下来的面试、每日动态、面试进度、转化漏斗、按简历版本/渠道
 views/applications.py 投递管理：投递列表（筛选/编辑/导出）、新增投递（JD 截图/文字识别）、导入 Excel
 views/interviews.py   面试日程：未来 7 天时间线、记一场面试、全部面试安排
+views/mock_interview.py / mock_history.py / recordings.py  「面试」分组：AI 模拟面试 / 面试记录 / 面试录音复盘
 views/settings.py     模型设置 / 测试连接
 src/job_agent/ui.py   页面共用：ui.setup()（注入样式）、page_header()、load()（全部数据）、timeline()、norm() 等
 .streamlit/config.toml 主题（浅色/深色两套、主色、字体、圆角）
 assets/logo.svg       侧边栏 logo
 src/job_agent/db.py   SQLite 存储（data/jobs.db），表 applications、interviews；环境变量 JOB_AGENT_DB 可指向测试库
 src/job_agent/excel_io.py  Excel/CSV 导入（猜列对应、转换状态/日期）和导出
-src/job_agent/llm.py  大模型统一接口：chat()、parse_json()、extract_jd()
+src/job_agent/llm.py  大模型统一接口：chat()（可传 model=）、parse_json()、extract_jd()、transcribe()（录音转文字，LLM_ASR_MODEL，默认 qwen3-asr-flash）
+src/job_agent/interview.py  模拟面试：通用人设 BUILTIN_PERSONAS、本地人设（data/interview_personas.json）、system_prompt()、interviewer_reply()、evaluate()
+src/job_agent/interview_ui.py  「面试」页面共用：上传 JD/简历、开始/继续一场、对话、评分渲染
+src/job_agent/recording.py  面试录音：ffmpeg 切段 + llm.transcribe() 转文字、analyze()、learned_for()（给模拟面试的逻辑）
 resumes/              简历文件，投递时可选为"简历版本"
 data/                 数据库（不进 git）
 ```
@@ -76,16 +80,22 @@ data/                 数据库（不进 git）
 - 按目标岗位（`projects.ROLE_GUIDE`：数据分析师 / AI 应用工程师）生成不同写法；可选深度思考
 - 结果在页面里改 Markdown + 预览，保存为 `resumes/<版本名>.md`（投递管理的简历版本下拉能选到），可导出 Markdown；「已保存的版本」标签页查看/导出/删除
 
+## 已完成：AI 模拟面试 / 面试录音复盘（views/mock_*.py、views/recordings.py + interview.py、recording.py）
+
+- 界面上不出现任何具体公司名，也不让用户选人设：只要求上传 JD 和简历。面试逻辑由 `interview.default_persona()` 自动定（岗位像 AI 应用工程师 → 内置 AI 逻辑；否则用本地 `data/interview_personas.json` 里的数据分析逻辑，没有就用内置的外企营销集团数据分析）。本地逻辑文件里也不要写具体公司名
+- 上传 JD：截图走 `llm.extract_jd_images()`，PDF/Word/文本先 `interview.file_text()` 再 `llm.extract_jd()`（`read_jd_upload()`）；简历本地转文本。JD 和简历都有才能开始
+- 面试官的公司身份 = JD 里的公司（`system_prompt(..., target_company)`）；人设只是「面试逻辑参照」，prompt 要求不说出参照里的公司名
+- 面试录音：`recording.split_audio()` 用 ffmpeg 转 16k 单声道 mp3、4 分钟一段（qwen3-asr-flash 一次最多 5 分钟 / 10 MB），逐段 `llm.transcribe()`；也可以传 .txt/.srt/.docx 文字稿。先存转写稿再分析，分析失败可以「重新分析」。`analyze()` 一次调用（开思考）返回问答、环节顺序、关注点、追问方式、logic（给下次用的逻辑）和表现评分（和模拟面试评分同一格式，`interview.render_result` 直接渲染）
+- 学习：`recording.learned_for(company)` 取 `use_in_mock=1` 的录音（同公司优先，最多 3 场），把 logic + 原题拼进 `system_prompt(learned=...)`，放在考察重点之前、标「最优先」；有录音时轮次按录音的流程走，内置题型只做补充。用到的录音 id 和文本存在模拟面试记录的 persona JSON 里（learned / learned_from），继续面试时用同一份
+- 对话：面试官每条消息开头写「【环节 N/总数 · 名称】」，页面据此显示当前环节；每轮在对话末尾追加 `TURN_REMINDER`（一次一个问题、含糊必须先追问）。收尾输出 `END_MARK`（【面试结束】）
+- 面试官对话默认 `thinking=False`（可开深度思考）；评分和录音分析开思考，要一两分钟。总分在代码里按权重加权（`score_dims()` / `weighted_total()`，没考察到的维度 null 不计入）；回答示范只用候选人说过的事实，缺的用「[X]」「[如果做过：…]」占位
+- 表 `mock_interviews`（模拟面试：对话、人设 JSON、评分）和 `real_interviews`（录音：转写稿、分析 JSON、logic、use_in_mock），`app_id` 关联投递（ON DELETE SET NULL）
+- 控件 key 用 `mi_` 开头，`resume_ui.keep_state()` 切页时会保住；按钮、chat_input、file_uploader 不能用 `mi_` 开头。带默认值的控件用 `interview_ui._seed()` 先写进 session_state
+- 测试录音上传：内置浏览器没有传文件的工具，可以起一个带 CORS 头的本地 http 服务放音频，页面里 fetch 后用 DataTransfer 塞进 file input
+
 ## 待开发
 
-### 1. AI 模拟面试
-
-- 面试官按目标公司业务面面试官的逻辑出题、追问、点评。具体逻辑和题型要我来提供，先留好 system prompt 的配置位置；带具体公司名的配置存在本地（如 `data/`），不进 git。
-- 输入：目标岗位的 JD（可以从投递记录里选）+ 简历版本。
-- 多轮对话（st.chat_message），面试官根据回答追问；结束后给出评分和改进建议。
-- 保存面试记录，能关联到对应的投递记录，方便复盘。
-
-### 2. 投递追踪的可选增强（还没决定要不要做）
+### 1. 投递追踪的可选增强（还没决定要不要做）
 
 - JD 和简历的匹配度分析，指出缺少的关键词
 - 每条投递的进度时间线（各环节的日期），不只是勾选框
