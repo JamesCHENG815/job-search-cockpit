@@ -18,9 +18,9 @@ STATUSES = ["待投递", "已投递", "流程中", "Offer", "未通过", "放弃
 # 面试环节：列名 -> 显示名（顺序 = 流程先后，用来算"当前进度"）
 STAGES = {
     "written_test": "笔试",
-    "interview1": "一面",
-    "interview2": "二面",
-    "interview3": "三面",
+    "interview1": "业务一面",
+    "interview2": "业务二面",
+    "interview3": "三面/终面",  # 漏斗里并进业务二面
     "hr_interview": "HR面",
 }
 

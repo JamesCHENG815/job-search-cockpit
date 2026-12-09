@@ -37,7 +37,7 @@ k = st.columns(4)
 k[0].metric("已投递", n_applied, delta=f"本周 +{n_week}" if n_week else None, delta_color="off", border=True)
 k[1].metric("流程中", int((df["status"] == "流程中").sum()), border=True)
 k[2].metric("进面率", f"{n_interview / n_applied:.0%}" if n_applied else "—",
-            help="投递后至少进到一面的比例", border=True)
+            help="投递后至少进到业务一面的比例", border=True)
 k[3].metric("Offer", int((df["status"] == "Offer").sum()), border=True)
 
 k = st.columns(4)
@@ -115,22 +115,41 @@ with left.container(border=True):
 
 with right.container(border=True):
     st.markdown("##### 🔻 转化漏斗")
-    st.caption("从投递到 Offer，每一步还剩多少，以及相对投递数的比例")
-    funnel = pd.DataFrame({
-        "环节": ["投递", *db.STAGES.values(), "Offer"],
-        "数量": [n_applied, *[int(applied[c].sum()) for c in ui.STAGE_COLS],
-               int((applied["status"] == "Offer").sum())],
-    })
-    funnel["比例"] = funnel["数量"] / max(n_applied, 1)
-    funnel["标签"] = funnel.apply(lambda r: f"{r['数量']}（{r['比例']:.0%}）", axis=1)
+    st.caption("每一步 = 至少走到这一步的投递（三面 / 终面算进业务二面）。括号里是占投递的比例，"
+               "「转化」是从上一步走到这一步的比例")
+    funnel = ui.funnel(applied)
+    funnel["标签"] = funnel.apply(
+        lambda r: f"{r['数量']}（{r['比例']:.0%}）" + ("" if pd.isna(r["转化"]) else f"　转化 {r['转化']:.0%}"), axis=1)
     fb = alt.Chart(funnel).encode(
         y=alt.Y("环节:N", sort=None, title=None, axis=alt.Axis(ticks=False, domain=False)),
-        x=alt.X("数量:Q", title=None, axis=None),
-        tooltip=["环节", "数量", alt.Tooltip("比例:Q", format=".0%")])
+        x=alt.X("数量:Q", title=None, axis=None, scale=alt.Scale(domainMax=max(n_applied, 1) * 1.6)),
+        tooltip=["环节", "数量", alt.Tooltip("比例:Q", title="占投递", format=".0%"),
+                 alt.Tooltip("转化:Q", title="较上一步", format=".0%")])
     st.altair_chart(
         (fb.mark_bar(cornerRadiusEnd=4, height=18, color="#10B981")
-         + fb.mark_text(align="left", dx=5, color=ui.text_color()).encode(text="标签:N")).properties(height=300),
+         + fb.mark_text(align="left", dx=5, color=ui.text_color()).encode(text="标签:N")).properties(height=230),
         width="stretch")
+
+    # 笔试：不放进主线，单独看通过情况
+    wr = ui.written_results(applied, data["ivs"])
+    st.markdown("###### 📝 笔试")
+    if wr.empty:
+        st.caption("还没有带笔试的投递。在投递列表里勾「笔试」，或在面试日程里把笔试记成一场（结果选通过 / 未通过）。")
+    else:
+        cnt = wr.value_counts()
+        passed, failed, pending = (int(cnt.get(x, 0)) for x in ("通过", "未通过", "待结果"))
+        done = passed + failed
+        reached = applied[applied["id"].isin(wr[wr == "通过"].index)]
+        n_next = int(reached[ui.FUNNEL_STEPS[0][1]].any(axis=1).sum())
+        rate = f"{passed / done:.0%}" if done else "—"
+        st.markdown(f"有笔试 **{len(wr)}** 条 · 通过 **{passed}** · 未通过 **{failed}** · 待结果 **{pending}**"
+                    f"　笔试通过率 **{rate}**")
+        st.caption(f"通过率只算出了结果的。笔试通过后进业务一面 {n_next} / {passed}。"
+                   "结果以面试日程里记的为准；没记的，走到业务一面算通过，状态是未通过算没过")
+        with st.popover("看是哪几条"):
+            names = applied.set_index("id").loc[wr.index, ["company", "position"]]
+            st.dataframe(pd.DataFrame({"公司": names["company"], "岗位": names["position"], "笔试": wr.values}),
+                         hide_index=True, width="stretch")
 
 # ---------- 按简历版本 / 渠道 ----------
 def rate_table(by: str) -> pd.DataFrame:

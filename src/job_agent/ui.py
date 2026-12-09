@@ -150,6 +150,50 @@ def load() -> dict:
     return {"df": df, "ivs": ivs, "daily": daily, "upcoming": up.sort_values("ts"), "today": today}
 
 
+# ---------- 转化漏斗 / 笔试 ----------
+
+# 漏斗主线（笔试不在主线里：很多岗位没有笔试）。每层 = 至少走到这一步：勾了这一环或后面任何一环都算
+FUNNEL_STEPS = [
+    ("业务一面", ["interview1", "interview2", "interview3", "hr_interview"]),
+    ("业务二面", ["interview2", "interview3", "hr_interview"]),  # 三面 / 终面并进业务二面
+    ("HR面", ["hr_interview"]),
+]
+
+
+def funnel(applied: pd.DataFrame) -> pd.DataFrame:
+    """投递 → 业务一面 → 业务二面 → HR面 → Offer：数量、相对投递的比例、相对上一步的转化率"""
+    n = len(applied)
+    rows = [("投递", n)]
+    rows += [(name, int(applied[cols].any(axis=1).sum()) if n else 0) for name, cols in FUNNEL_STEPS]
+    rows.append(("Offer", int((applied["status"] == "Offer").sum()) if n else 0))
+    out = pd.DataFrame(rows, columns=["环节", "数量"])
+    out["比例"] = out["数量"] / max(n, 1)
+    prev = out["数量"].shift(1)
+    out["转化"] = (out["数量"] / prev.where(prev > 0)).where(out.index > 0)  # 上一步是 0 时为空
+    return out
+
+
+def written_results(applied: pd.DataFrame, ivs: pd.DataFrame) -> pd.Series:
+    """有笔试的投递 → 通过 / 未通过 / 待结果（index 是投递 id）。
+    优先用面试日程里这场笔试记的结果；没记的：走到业务一面及以后算通过，状态是未通过算没过，其余待结果"""
+    w = ivs[(ivs["stage"] == "written_test") & (ivs["result"] != "取消")] if not ivs.empty else ivs
+    recorded = w.sort_values("scheduled_at").groupby("app_id")["result"].last() if not w.empty else pd.Series(dtype=str)
+    has = applied[applied["written_test"].astype(bool) | applied["id"].isin(recorded.index)]
+    later = ["interview1", "interview2", "interview3", "hr_interview"]
+    out = {}
+    for r in has.to_dict("records"):
+        res = recorded.get(r["id"])
+        if res in ("通过", "未通过"):
+            out[r["id"]] = res
+        elif any(r[c] for c in later) or r["status"] == "Offer":
+            out[r["id"]] = "通过"
+        elif r["status"] == "未通过":
+            out[r["id"]] = "未通过"
+        else:
+            out[r["id"]] = "待结果"
+    return pd.Series(out, dtype=object)
+
+
 # ---------- 面试时间线 ----------
 
 def _countdown(ts: pd.Timestamp, today: date) -> tuple[str, str]:

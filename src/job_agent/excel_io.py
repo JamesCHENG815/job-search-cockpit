@@ -30,7 +30,7 @@ SYNONYMS = {
     "next_step": ["下一步", "待办", "todo"],
     "next_date": ["下一步日期", "截止", "deadline"],
     "written_test": ["笔试", "测评"],
-    "interview1": ["一面", "初面"],
+    "interview1": ["一面", "初面"],      # 也能匹配「业务一面」和以前导出的「一面」
     "interview2": ["二面", "复面", "复试"],
     "interview3": ["三面", "终面"],
     "hr_interview": ["hr面", "hr 面", "hr"],
