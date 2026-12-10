@@ -21,6 +21,7 @@ pages = {
     "简历": [
         st.Page("views/resume_generate.py", title="生成项目描述", icon=":material/auto_awesome:"),
         st.Page("views/resume_library.py", title="项目库", icon=":material/folder_special:"),
+        st.Page("views/jd_match.py", title="JD 匹配", icon=":material/fact_check:"),
         st.Page("views/resume_assemble.py", title="组装简历", icon=":material/description:"),
         st.Page("views/skill_map.py", title="后缀 → 技能", icon=":material/category:"),
     ],
