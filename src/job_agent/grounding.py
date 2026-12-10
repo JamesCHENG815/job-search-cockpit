@@ -5,6 +5,8 @@
    （代码按函数、SQL 按语句、notebook 按单元格、文档按段落，projects.file_chunks）。
    打分用 BM25（中文按相邻两字切词，英文按单词），纯本地计算，不调模型、不花钱。
    查询先按同义词表扩展（留存 ↔ retention、看板 ↔ dashboard…），中英文、不同说法也能对上。
+   配了向量模型（千问默认 text-embedding-v4）时，再算一遍语义相似度，和 BM25 的排名用 RRF 合并：
+   同义词表没覆盖到的说法（「流失预警」对「churn prediction」）也能找到。向量有缓存，没配或调用失败就只用 BM25。
 2. 引用：交给模型的每个文件都编号 [F1] [F2]…，用户的职责说明是 [N]；要求每条经历、核心优势、技能都标来源。
 3. 核对：代码先查（没标来源、来源编号不存在、技能词在材料里找不到、数字在材料里找不到），
    再让模型逐条核对一遍有没有依据；没依据的默认不放进要保存的内容里。
@@ -91,25 +93,58 @@ def expand_query(query: str, synonyms: list[list[str]] | None, source: str | Non
     return (query + "\n" + " ".join(added) if added else query), added
 
 
+def _rrf(*score_lists: list[float], k: int = 10) -> list[float]:
+    """几路打分按名次合并（Reciprocal Rank Fusion）：每路第 r 名得 1/(k+r)，分数 ≤ 0 的不计。
+    只看名次不看分值，BM25 和余弦相似度量纲不同也能直接合并。返回归一化到 0~1 的分数。
+    k 取 10 而不是常见的 60：片段多、BM25 几乎每段都有点分（路径词），k 大了「两路都排中间」的片段
+    会压过「向量排第 2、关键词完全没对上」的片段，而后者正是要靠向量找回来的"""
+    n = len(score_lists[0]) if score_lists else 0
+    fused = [0.0] * n
+    for scores in score_lists:
+        order = sorted(range(n), key=lambda i: -scores[i])
+        for r, i in enumerate(order, 1):
+            if scores[i] > 0:
+                fused[i] += 1 / (k + r)
+    top = max(fused, default=0) or 1
+    return [x / top for x in fused]
+
+
+def _cosine(embedder, query: str, docs: list[str]) -> list[float]:
+    import numpy as np
+    vecs = np.asarray(embedder([query[:3000]] + docs), dtype=np.float32)
+    return (vecs[1:] @ vecs[0]).tolist()
+
+
 def select_materials(root: Path, files: pd.DataFrame, query: str, summarize, budget: int = 12_000,
                      max_read: int = 80, chunker=None, synonyms: list[list[str]] | None = None,
-                     expand_from: str | None = None) -> tuple[list[dict], dict]:
+                     expand_from: str | None = None, embedder=None) -> tuple[list[dict], dict]:
     """按相关程度挑交给模型的材料。返回 (materials, 用量)；materials 每项：
     {id, path, folder, skill, note, snippets: [片段], score}，没读内容的文件 snippets 为空（只给文件名）。
     summarize(path, n) 是读文件摘要的函数（projects.summarize_file，带缓存），作为这个文件的概览片段；
     chunker(path) 读全文切片段（projects.file_chunks），不给就只用摘要。synonyms 是同义词组，用来扩展查询；
     expand_from 是只拿来找同义词的那部分（岗位、JD、职责说明），不给就用整个 query。
-    固定的岗位写法说明不该参与：它什么词都提一遍，会把所有同义词组都拉进来、冲淡真正的查询。"""
+    固定的岗位写法说明不该参与：它什么词都提一遍，会把所有同义词组都拉进来、冲淡真正的查询。
+    embedder(texts) 返回单位向量（llm.embed）；给了就和 BM25 一起排（RRF），出错就退回只用 BM25。"""
     files = files.copy().reset_index(drop=True)
     files["note"] = files["note"].fillna("").astype(str).str.strip() if "note" in files else ""
+    vec_query = (expand_from if expand_from is not None else query).strip() or query
     query, expanded = expand_query(query, synonyms, expand_from)
     q = tokenize(query)
+    vector = "没开" if embedder is None else "已开"
 
     # 粗排：路径 + 技能 + 用户说明，不读文件
     meta_docs = [tokenize(f"{r.path.replace('/', ' ')} {r.skill} {r.note}") for r in files.itertuples()]
     s = bm25(meta_docs, q)
     top = max(s, default=0) or 1
-    files["score"] = [x / top for x in s]
+    s = [x / top for x in s]
+    if embedder is not None and files["readable"].sum() > max_read:
+        # 文件多到读不完时，粗排也用上向量（只有路径和说明，很短；有缓存）
+        try:
+            s = _rrf(s, _cosine(embedder, vec_query,
+                                [f"{r.path} {r.skill} {r.note}" for r in files.itertuples()]))
+        except Exception as e:  # noqa: BLE001
+            embedder, vector = None, f"调用失败，只用了关键词（{str(e)[:60]}）"
+    files["score"] = s
     # 用户写了说明的最优先，其次相关度，再其次能读内容、文件大一点的
     files["rank"] = (files["note"] != "").astype(int) * 2 + files["score"] + files["readable"].astype(int) * 0.15 \
         + files["size_kb"].clip(lower=0).map(lambda v: math.log1p(v) / 100)
@@ -132,7 +167,14 @@ def select_materials(root: Path, files: pd.DataFrame, query: str, summarize, bud
             pool.append((i, c))
     chunk_scores = bm25([tokenize(f"{files.at[i, 'path']} {c}") for i, c in pool], q)
     top_c = max(chunk_scores, default=0) or 1
-    ranked = sorted(zip(chunk_scores, pool), key=lambda x: -(x[0] / top_c + files.at[x[1][0], "rank"] * 0.5))
+    chunk_scores = [x / top_c for x in chunk_scores]
+    if embedder is not None and pool:
+        try:
+            # 向量只看片段本身：带上路径的话同一个文件的片段都很像，无关的函数也会跟着排上来（BM25 那路带路径）
+            chunk_scores = _rrf(chunk_scores, _cosine(embedder, vec_query, [c for _, c in pool]))
+        except Exception as e:  # noqa: BLE001
+            vector = f"调用失败，只用了关键词（{str(e)[:60]}）"
+    ranked = sorted(zip(chunk_scores, pool), key=lambda x: -(x[0] + files.at[x[1][0], "rank"] * 0.5))
 
     picked: dict[int, list[str]] = {}
     used = 0
@@ -158,7 +200,8 @@ def select_materials(root: Path, files: pd.DataFrame, query: str, summarize, bud
                           "skill": r["skill"] or r["ext"], "note": r["note"], "snippets": picked.get(i, []),
                           "score": round(float(r["score"]), 3)})
     usage = {"files": len(files), "summarized": len(picked), "read": read, "listed": len(materials),
-             "omitted": len(files) - len(materials), "chunks": len(pool), "expanded": expanded}
+             "omitted": len(files) - len(materials), "chunks": len(pool), "expanded": expanded,
+             "vector": vector}
     return materials, usage
 
 

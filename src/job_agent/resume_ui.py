@@ -10,7 +10,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from . import db, grounding, projects, resume_docx, ui
+from . import db, grounding, llm, projects, resume_docx, ui
 
 ss = st.session_state
 ROLES = list(projects.ROLE_GUIDE)
@@ -588,6 +588,11 @@ def render_generate():
                            f"个文件的片段，共交给 AI {usage['listed']} 个"
                            + (f"，{usage['omitted']} 个相关度低的省略" if usage["omitted"] else "")
                            + f"；prompt 约 {usage['chars']} 字")
+                vec = usage.get("vector", "没开")
+                st.caption("语义检索（向量）：" + (f"已开，用 {llm.settings()['embed_model']}，和关键词检索的结果合并"
+                                                 if vec == "已开" else
+                                                 "没开（当前模型服务没有向量接口，可在 .env 填 LLM_EMBED_MODEL），只用关键词检索"
+                                                 if vec == "没开" else vec))
                 if usage.get("expanded"):
                     st.caption("检索时按同义词表多找了：" + "、".join(usage["expanded"][:20])
                                + ("…" if len(usage["expanded"]) > 20 else "") + "（同义词表在「后缀 → 技能」页改）")

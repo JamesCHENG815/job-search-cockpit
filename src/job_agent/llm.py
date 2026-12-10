@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from dotenv import load_dotenv
 from openai import OpenAI
 
-from .db import ROOT
+from .db import DATA_DIR, ROOT
 
 ENV_PATH = ROOT / ".env"
 
@@ -34,6 +38,9 @@ def settings() -> dict:
         "vision_model": os.getenv("LLM_VISION_MODEL", "").strip(),
         # 面试录音转文字用的模型（只有千问 / 百炼有）；留空用 qwen3-asr-flash
         "asr_model": os.getenv("LLM_ASR_MODEL", "").strip() or ("qwen3-asr-flash" if provider == "qwen" else ""),
+        # 向量模型（生成项目描述时检索用）；千问默认 text-embedding-v4，DeepSeek 没有向量接口，
+        # ollama 要自己 pull 一个（如 bge-m3）再填。留空 = 只用关键词检索
+        "embed_model": os.getenv("LLM_EMBED_MODEL", "").strip() or ("text-embedding-v4" if provider == "qwen" else ""),
     }
 
 
@@ -69,6 +76,69 @@ def transcribe(audio: bytes, mime: str = "audio/mpeg") -> str:
     data = f"data:{mime};base64,{base64.b64encode(audio).decode()}"
     content = [{"type": "input_audio", "input_audio": {"data": data}}]
     return chat([{"role": "user", "content": content}], temperature=0, model=asr)
+
+
+# ---------- 向量 ----------
+
+EMBED_DIMS = 512          # 够用，向量小、缓存也小
+EMBED_BATCH = 10          # 百炼一次最多 10 条
+EMBED_CACHE = Path(os.getenv("JOB_AGENT_EMBED_CACHE") or DATA_DIR / "embeddings.db")  # 测试时可指向临时文件
+_embed_down_until = 0.0   # 调用失败后 5 分钟内不再试：页面每次刷新都会检索，网络不通时别每次都卡住
+
+
+def _embed_cache() -> sqlite3.Connection:
+    EMBED_CACHE.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(EMBED_CACHE)
+    conn.execute("CREATE TABLE IF NOT EXISTS vec (key TEXT PRIMARY KEY, v BLOB)")
+    return conn
+
+
+def embed(texts: list[str]) -> list[list[float]]:
+    """一批文本转向量（单位长度，可以直接点积算相似度）。按（模型, 维度, 文本）缓存在 data/embeddings.db，
+    同一个文件第二次检索不再花钱。没配向量模型就抛 RuntimeError，调用方退回关键词检索"""
+    import time
+
+    import numpy as np
+    global _embed_down_until
+    s = settings()
+    model = s["embed_model"]
+    if not model:
+        raise RuntimeError(f"{s['provider']} 没有配置向量模型（.env 里的 LLM_EMBED_MODEL）")
+    if not s["api_key"]:
+        raise RuntimeError("没有配置 LLM_API_KEY")
+    texts = [(t or " ")[:2000] for t in texts]
+    keys = [hashlib.sha1(f"{model}|{EMBED_DIMS}|{t}".encode()).hexdigest() for t in texts]
+    out: dict[str, list[float]] = {}
+    with _embed_cache() as conn:
+        for i in range(0, len(keys), 500):
+            part = keys[i:i + 500]
+            rows = conn.execute(f"SELECT key, v FROM vec WHERE key IN ({','.join('?' * len(part))})", part)
+            out |= {k: np.frombuffer(v, dtype=np.float32).tolist() for k, v in rows}
+        todo = list(dict.fromkeys((k, t) for k, t in zip(keys, texts) if k not in out))
+        if todo:
+            if time.time() < _embed_down_until:
+                raise RuntimeError("向量接口刚才调用失败，5 分钟内先只用关键词检索")
+            client = OpenAI(base_url=s["base_url"], api_key=s["api_key"], timeout=20, max_retries=1)
+            extra = {"dimensions": EMBED_DIMS} if s["provider"] == "qwen" else {}
+
+            def run(batch):
+                resp = client.embeddings.create(model=model, input=[t for _, t in batch], **extra)
+                return [(k, d.embedding) for (k, _), d in zip(batch, sorted(resp.data, key=lambda d: d.index))]
+
+            batches = [todo[i:i + EMBED_BATCH] for i in range(0, len(todo), EMBED_BATCH)]
+            try:
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    results = list(pool.map(run, batches))
+            except Exception:
+                _embed_down_until = time.time() + 300
+                raise
+            for res in results:
+                for k, vec in res:
+                    v = np.asarray(vec, dtype=np.float32)
+                    v /= (np.linalg.norm(v) or 1)
+                    out[k] = v.tolist()
+                    conn.execute("INSERT OR REPLACE INTO vec VALUES (?, ?)", (k, v.tobytes()))
+    return [out[k] for k in keys]
 
 
 def parse_json(text: str) -> dict:

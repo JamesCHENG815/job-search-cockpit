@@ -540,7 +540,8 @@ def build_prompt(folder: str | Path, files: pd.DataFrame, role: str, company: st
     st_ = stats(files)
     materials, usage = grounding.select_materials(root, files, retrieval_query(role, jd, notes), summarize_file,
                                                   budget=budget, chunker=file_chunks, synonyms=load_synonyms(),
-                                                  expand_from="\n".join([role, jd, notes]))
+                                                  expand_from="\n".join([role, jd, notes]),
+                                                  embedder=llm.embed if llm.settings()["embed_model"] else None)
     text = grounding.materials_text(materials)
     if usage["omitted"]:
         text += f"\n（另有 {usage['omitted']} 个文件和岗位关系不大、因篇幅省略，见上面的统计）"
