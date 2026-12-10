@@ -8,12 +8,16 @@ import json
 import os
 import re
 import sqlite3
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from dotenv import load_dotenv
 from openai import OpenAI
 
+from . import usage
 from .db import DATA_DIR, ROOT
 
 ENV_PATH = ROOT / ".env"
@@ -44,10 +48,26 @@ def settings() -> dict:
     }
 
 
+# ---------- 用量标签 ----------
+# 每次调用记一行用量（usage.record），task 写「模块·用途」，额度监控页按它分组。
+# chat() / transcribe() 直接传 task=；向量是在检索函数深处调的，用 with llm.task("…") 包住。
+_task: ContextVar[str] = ContextVar("llm_task", default="")
+
+
+@contextmanager
+def task(label: str):
+    token = _task.set(label)
+    try:
+        yield
+    finally:
+        _task.reset(token)
+
+
 def chat(messages: list[dict], temperature: float = 0.3, *, vision: bool = False, thinking: bool = True,
-         model: str | None = None) -> str:
+         model: str | None = None, task: str = "", kind: str = "") -> str:
     """vision=True 时用 LLM_VISION_MODEL（没填就用 LLM_MODEL）；
-    thinking=False 关掉千问的思考模式，简单提取任务能省不少输出 token。"""
+    thinking=False 关掉千问的思考模式，简单提取任务能省不少输出 token。
+    task：用在哪（「模块·用途」），记进用量表；不传就用外层 with llm.task(...) 的标签。"""
     s = settings()
     if not s["api_key"]:
         raise RuntimeError("没有配置 LLM_API_KEY，请在 .env 里填写（用 ollama 可以不填）")
@@ -61,21 +81,28 @@ def chat(messages: list[dict], temperature: float = 0.3, *, vision: bool = False
             raise RuntimeError("DeepSeek 不能识别图片：请把 LLM_PROVIDER 换成 qwen，或在 .env 里填 LLM_VISION_MODEL")
     extra = {"enable_thinking": False} if (not thinking and s["provider"] == "qwen") else None
     client = OpenAI(base_url=s["base_url"], api_key=s["api_key"], timeout=120)
-    resp = client.chat.completions.create(model=model, messages=messages, temperature=temperature,
-                                          extra_body=extra)
+    label, kind = task or _task.get(), kind or ("vision" if vision else "chat")
+    t0 = time.time()
+    try:
+        resp = client.chat.completions.create(model=model, messages=messages, temperature=temperature,
+                                              extra_body=extra)
+    except Exception as e:
+        usage.record(label, kind, s["provider"], model, ok=False, ms=int((time.time() - t0) * 1000), error=str(e))
+        raise
+    usage.record(label, kind, s["provider"], model, resp.usage, ms=int((time.time() - t0) * 1000))
     text = resp.choices[0].message.content or ""
     # 去掉推理模型（qwen3 / deepseek-r1）输出的思考过程
     return re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
 
 
-def transcribe(audio: bytes, mime: str = "audio/mpeg") -> str:
+def transcribe(audio: bytes, mime: str = "audio/mpeg", task: str = "录音复盘·转写") -> str:
     """一段音频（≤ 5 分钟、≤ 10 MB）转文字，用 LLM_ASR_MODEL（默认 qwen3-asr-flash）"""
     asr = settings()["asr_model"]
     if not asr:
         raise RuntimeError("录音转文字要用千问：把 LLM_PROVIDER 换成 qwen，或在 .env 里填 LLM_ASR_MODEL；也可以直接上传转写好的文字稿")
     data = f"data:{mime};base64,{base64.b64encode(audio).decode()}"
     content = [{"type": "input_audio", "input_audio": {"data": data}}]
-    return chat([{"role": "user", "content": content}], temperature=0, model=asr)
+    return chat([{"role": "user", "content": content}], temperature=0, model=asr, task=task, kind="asr")
 
 
 # ---------- 向量 ----------
@@ -96,8 +123,6 @@ def _embed_cache() -> sqlite3.Connection:
 def embed(texts: list[str]) -> list[list[float]]:
     """一批文本转向量（单位长度，可以直接点积算相似度）。按（模型, 维度, 文本）缓存在 data/embeddings.db，
     同一个文件第二次检索不再花钱。没配向量模型就抛 RuntimeError，调用方退回关键词检索"""
-    import time
-
     import numpy as np
     global _embed_down_until
     s = settings()
@@ -122,17 +147,27 @@ def embed(texts: list[str]) -> list[list[float]]:
             extra = {"dimensions": EMBED_DIMS} if s["provider"] == "qwen" else {}
 
             def run(batch):
+                t0 = time.time()
                 resp = client.embeddings.create(model=model, input=[t for _, t in batch], **extra)
-                return [(k, d.embedding) for (k, _), d in zip(batch, sorted(resp.data, key=lambda d: d.index))]
+                vecs = [(k, d.embedding) for (k, _), d in zip(batch, sorted(resp.data, key=lambda d: d.index))]
+                return vecs, resp.usage, int((time.time() - t0) * 1000)
 
             batches = [todo[i:i + EMBED_BATCH] for i in range(0, len(todo), EMBED_BATCH)]
+            label = _task.get()  # 线程池里拿不到 ContextVar，先取出来；用量也在主线程里记
+            t0 = time.time()
             try:
                 with ThreadPoolExecutor(max_workers=4) as pool:
                     results = list(pool.map(run, batches))
-            except Exception:
+            except Exception as e:
                 _embed_down_until = time.time() + 300
+                usage.record(label, "embed", s["provider"], model, ok=False, ms=int((time.time() - t0) * 1000),
+                             error=str(e))
                 raise
-            for res in results:
+            # 一次检索可能分几十批，合成一行记
+            total = sum(int(getattr(u, "total_tokens", 0) or 0) for _, u, _ in results)
+            usage.record(label, "embed", s["provider"], model, {"prompt_tokens": total, "total_tokens": total},
+                         ms=int((time.time() - t0) * 1000))
+            for res, _, _ in results:
                 for k, vec in res:
                     v = np.asarray(vec, dtype=np.float32)
                     v /= (np.linalg.norm(v) or 1)
@@ -156,8 +191,9 @@ JD：
 {jd}"""
 
 
-def extract_jd(jd_text: str) -> dict:
-    out = chat([{"role": "user", "content": JD_PROMPT.format(jd=jd_text[:6000])}], temperature=0, thinking=False)
+def extract_jd(jd_text: str, task: str = "投递管理·识别 JD 文字") -> dict:
+    out = chat([{"role": "user", "content": JD_PROMPT.format(jd=jd_text[:6000])}], temperature=0, thinking=False,
+               task=task)
     data = parse_json(out)
     return {k: str(data.get(k, "") or "") for k in ("company", "position", "city", "summary")}
 
@@ -169,11 +205,11 @@ JD_IMAGE_PROMPT = """这些是同一个招聘岗位的截图（可能是 BOSS直
  "jd_text": "把截图里的 JD 正文按原文抄出来（薪资、经验学历要求、岗位职责、任职要求等），不要抄状态栏、按钮、推荐职位"}"""
 
 
-def extract_jd_images(images: list[tuple[bytes, str]]) -> dict:
+def extract_jd_images(images: list[tuple[bytes, str]], task: str = "投递管理·识别 JD 截图") -> dict:
     """images: [(图片字节, MIME 类型如 image/png), ...]，返回 company/position/city/summary/jd_text"""
     content = [{"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(b).decode()}"}}
                for b, mime in images]
     content.append({"type": "text", "text": JD_IMAGE_PROMPT})
-    out = chat([{"role": "user", "content": content}], temperature=0, vision=True, thinking=False)
+    out = chat([{"role": "user", "content": content}], temperature=0, vision=True, thinking=False, task=task)
     data = parse_json(out)
     return {k: str(data.get(k, "") or "") for k in ("company", "position", "city", "summary", "jd_text")}

@@ -32,6 +32,7 @@ pages = {
     ],
     "设置": [
         st.Page("views/settings.py", title="模型设置", icon=":material/tune:"),
+        st.Page("views/usage.py", title="额度监控", icon=":material/monitoring:"),
     ],
 }
 resume_ui.keep_state()  # 切页面时保住「生成项目描述」「AI 模拟面试」页的输入

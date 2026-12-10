@@ -154,6 +154,24 @@ CREATE TABLE IF NOT EXISTS real_interviews (  -- 上传的真实面试录音：�
   created_at TEXT,
   updated_at TEXT
 );
+CREATE TABLE IF NOT EXISTS llm_usage (  -- 每次调用大模型的用量（usage.record 写入），额度监控页用
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT,                       -- 调用时间
+  task TEXT DEFAULT '',          -- 用在哪：「模块·用途」，如「模拟面试·评分」
+  kind TEXT DEFAULT 'chat',      -- chat / vision / asr / embed
+  provider TEXT DEFAULT '',
+  model TEXT DEFAULT '',
+  prompt_tokens INTEGER DEFAULT 0,
+  completion_tokens INTEGER DEFAULT 0,
+  reasoning_tokens INTEGER DEFAULT 0,   -- 输出里的思考部分（接口返回了才有）
+  cached_tokens INTEGER DEFAULT 0,
+  total_tokens INTEGER DEFAULT 0,
+  seconds REAL DEFAULT 0,        -- 录音转写按音频秒数计费
+  ok INTEGER DEFAULT 1,
+  ms INTEGER DEFAULT 0,          -- 耗时
+  error TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_ts ON llm_usage(ts);
 """
 
 # 旧库里没有的列：(表, 列, 类型)

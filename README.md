@@ -71,10 +71,12 @@ views/mock_interview.py AI 模拟面试（选 JD / 简历 / 面试官 → 对话
 views/mock_history.py 面试记录
 views/recordings.py   面试录音复盘
 views/settings.py     模型设置 / 测试连接
+views/usage.py        额度监控：每次调用 AI 的 tokens 和估算费用，按功能 / 每天 / 每月 / 模型看，可设单价和月预算
 src/job_agent/ui.py   页面共用的样式和组件
 .streamlit/config.toml  界面主题
 src/job_agent/db.py   数据库（SQLite）
 src/job_agent/llm.py  大模型调用（云端 API / Ollama 统一接口）
+src/job_agent/usage.py  用量记录（llm_usage 表）、单价和预算（data/model_prices.json，测试时 JOB_AGENT_PRICES 指向临时文件）
 src/job_agent/resume_ui.py  「简历」分组四个页面的界面逻辑（页面文件只调这里的 render_*）
 src/job_agent/projects.py  项目文件夹扫描、技能推断、简历生成
 src/job_agent/grounding.py  生成项目描述的检索（BM25 + 同义词 + 向量）和逐条核对

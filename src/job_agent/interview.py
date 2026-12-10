@@ -255,7 +255,7 @@ def interviewer_reply(system: str, messages: list[dict], thinking: bool = False)
     """messages：[{role: assistant/user, content}]，开场时为空"""
     convo = messages or [{"role": "user", "content": "（候选人已进入面试间，请开始面试：先做自我介绍，再请候选人自我介绍）"}]
     return llm.chat([{"role": "system", "content": system}, *convo, {"role": "system", "content": TURN_REMINDER}],
-                    temperature=0.7, thinking=thinking)
+                    temperature=0.7, thinking=thinking, task="模拟面试·面试官对话")
 
 
 def is_finished(reply: str) -> bool:
@@ -313,7 +313,8 @@ def evaluate(persona: dict, messages: list[dict], jd: str = "", thinking: bool =
     prompt = EVAL_PROMPT.format(company=persona.get("company", ""), interviewer=persona.get("interviewer", ""),
                                 focus=persona.get("focus", ""), dims=dims, jd=(jd or "（无）")[:4000],
                                 transcript=transcript(messages)[:24000])
-    data = llm.parse_json(llm.chat([{"role": "user", "content": prompt}], temperature=0.2, thinking=thinking))
+    data = llm.parse_json(llm.chat([{"role": "user", "content": prompt}], temperature=0.2, thinking=thinking,
+                                   task="模拟面试·评分"))
     data["dimensions"] = score_dims(data.get("dimensions") or [], scoring)
     data["total"] = weighted_total(data["dimensions"])
     return data
@@ -375,18 +376,18 @@ def file_text(name: str, data: bytes, max_pages: int = 6) -> str:
 IMAGE_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}
 
 
-def read_jd_upload(files: list[tuple[str, bytes]]) -> dict:
+def read_jd_upload(files: list[tuple[str, bytes]], module: str = "模拟面试") -> dict:
     """上传的 JD（截图或文件）→ {company, position, jd_text}。截图用看图模型抄原文，文件先转文本再识别公司岗位"""
     images = [(b, IMAGE_TYPES[n.lower().rsplit(".", 1)[-1]]) for n, b in files
               if n.lower().rsplit(".", 1)[-1] in IMAGE_TYPES]
     texts = [file_text(n, b) for n, b in files if n.lower().rsplit(".", 1)[-1] not in IMAGE_TYPES]
     out = {"company": "", "position": "", "jd_text": ""}
     if images:
-        info = llm.extract_jd_images(images)
+        info = llm.extract_jd_images(images, task=f"{module}·识别 JD 截图")
         out.update(company=info["company"], position=info["position"], jd_text=info["jd_text"])
     text = "\n\n".join(t for t in [out["jd_text"], *texts] if t)
     if texts:
-        info = llm.extract_jd(text)
+        info = llm.extract_jd(text, task=f"{module}·识别 JD 文字")
         out.update(company=out["company"] or info["company"], position=out["position"] or info["position"])
     out["jd_text"] = text
     return out

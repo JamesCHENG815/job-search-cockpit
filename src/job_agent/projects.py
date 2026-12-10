@@ -539,10 +539,11 @@ def build_prompt(folder: str | Path, files: pd.DataFrame, role: str, company: st
     返回 (prompt, 用量信息)；用量里的 materials 是交给模型的带编号材料，核对时要用。"""
     root = Path(folder)
     st_ = stats(files)
-    materials, usage = grounding.select_materials(root, files, retrieval_query(role, jd, notes), summarize_file,
-                                                  budget=budget, chunker=file_chunks, synonyms=load_synonyms(),
-                                                  expand_from="\n".join([role, jd, notes]),
-                                                  embedder=llm.embed if llm.settings()["embed_model"] else None)
+    with llm.task("生成项目描述·检索向量"):
+        materials, usage = grounding.select_materials(
+            root, files, retrieval_query(role, jd, notes), summarize_file, budget=budget, chunker=file_chunks,
+            synonyms=load_synonyms(), expand_from="\n".join([role, jd, notes]),
+            embedder=llm.embed if llm.settings()["embed_model"] else None)
     text = grounding.materials_text(materials)
     if usage["omitted"]:
         text += f"\n（另有 {usage['omitted']} 个文件和岗位关系不大、因篇幅省略，见上面的统计）"
@@ -567,7 +568,8 @@ def _item(x, key: str = "text") -> tuple[str, list[str]]:
 
 
 def generate(prompt: str, thinking: bool = False) -> dict:
-    out = llm.chat([{"role": "user", "content": prompt}], temperature=0.4, thinking=thinking)
+    out = llm.chat([{"role": "user", "content": prompt}], temperature=0.4, thinking=thinking,
+                   task="生成项目描述·生成")
     data = llm.parse_json(out)
     projects = []
     for p in data.get("projects") or []:

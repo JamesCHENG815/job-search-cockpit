@@ -312,7 +312,7 @@ def verify(result: dict, materials: list[dict], notes: str, thinking: bool = Fal
         listing = "\n".join(f"{c['key']}（{c['kind']}，标的来源：{'、'.join(c['src'])}）：{c['text']}" for c in todo)
         out = llm.chat([{"role": "user", "content": VERIFY_PROMPT.format(
             notes=notes.strip() or "（没写）", materials=materials_text(materials), claims=listing)}],
-            temperature=0, thinking=thinking)
+            temperature=0, thinking=thinking, task="生成项目描述·逐条核对")
         data = llm.parse_json(out).get("checks") or []
         rank = {OK: 0, WEAK: 1, BAD: 2}
         for v in data if isinstance(data, list) else []:

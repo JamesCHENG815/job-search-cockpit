@@ -102,7 +102,7 @@ def _read_jd_files():
     from . import interview
     ups = ss.get("jd_upload") or []
     try:
-        info = interview.read_jd_upload([(f.name, f.getvalue()) for f in ups])
+        info = interview.read_jd_upload([(f.name, f.getvalue()) for f in ups], "生成项目描述")
         ss["proj_jd"] = info["jd_text"]
         ss["proj_jd_label"] = " · ".join(x for x in (info["company"], info["position"]) if x) or "上传的 JD"
         if not str(ss.get("proj_role") or "").strip() and info["position"]:
@@ -404,7 +404,7 @@ def _jdm_read_jd_files():
     from . import interview
     ups = ss.get("jdmjd_upload") or []
     try:
-        info = interview.read_jd_upload([(f.name, f.getvalue()) for f in ups])
+        info = interview.read_jd_upload([(f.name, f.getvalue()) for f in ups], "JD 匹配")
         ss["jdm_jd"] = info["jd_text"]
         ss["jdm_jd_label"] = " · ".join(x for x in (info["company"], info["position"]) if x) or "上传的 JD"
         ss.pop("jdm_jd_error", None)
@@ -419,7 +419,8 @@ def _jdm_matrix(reqs: list[dict], units: list[dict]):
     if key not in cache:
         if len(cache) > 20:
             cache.clear()
-        cache[key] = jd_match.match_matrix(reqs, units, projects.load_synonyms(), jd_match.embedder())
+        with llm.task("JD 匹配·向量"):
+            cache[key] = jd_match.match_matrix(reqs, units, projects.load_synonyms(), jd_match.embedder())
     return cache[key]
 
 

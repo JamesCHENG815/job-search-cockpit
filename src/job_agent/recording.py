@@ -101,7 +101,8 @@ def analyze(transcript: str, company: str = "", position: str = "", stage: str =
     prompt = ANALYZE_PROMPT.format(company=company or "（未填）", position=position or "（未填）",
                                    stage=stage or "面试", jd=(jd or "（无）")[:4000], dims=dims,
                                    transcript=transcript[:30000])
-    data = llm.parse_json(llm.chat([{"role": "user", "content": prompt}], temperature=0.2, thinking=True))
+    data = llm.parse_json(llm.chat([{"role": "user", "content": prompt}], temperature=0.2, thinking=True,
+                                   task="录音复盘·分析"))
     data["dimensions"] = interview.score_dims(data.get("dimensions") or [], scoring)
     data["total"] = interview.weighted_total(data["dimensions"])
     logic = data.get("logic") or ""

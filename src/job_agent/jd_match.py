@@ -43,7 +43,7 @@ JD：
 
 def extract_requirements(jd: str) -> list[dict]:
     out = llm.chat([{"role": "user", "content": REQ_PROMPT.format(jd=jd.strip()[:6000])}], temperature=0,
-                   thinking=False)
+                   thinking=False, task="JD 匹配·拆要求")
     reqs = []
     for x in llm.parse_json(out).get("requirements") or []:
         if not isinstance(x, dict) or not str(x.get("text") or "").strip():
@@ -258,7 +258,7 @@ def verify(reqs: list[dict], units: list[dict], cov: dict, thinking: bool = Fals
         groups.setdefault(u["label"], []).append(u["text"])
     resume = "\n".join(f"### {g}\n" + "\n".join(f"- {t}" for t in ts) for g, ts in groups.items())
     out = llm.chat([{"role": "user", "content": VERIFY_PROMPT.format(reqs=req_text, resume=resume[:12000])}],
-                   temperature=0, thinking=thinking)
+                   temperature=0, thinking=thinking, task="JD 匹配·AI 核对")
     data = {str(c.get("id")): c for c in llm.parse_json(out).get("checks") or [] if isinstance(c, dict)}
     rows = []
     for r in cov["rows"]:
