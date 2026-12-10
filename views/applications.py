@@ -121,9 +121,10 @@ with tab_add:
         st.caption("上传截图或粘贴文字，自动填右边的表单")
         t_img, t_text = st.tabs(["📷 截图", "📋 文字"])
         with t_img:
+            can_see = ui.capability_note("vision", "当前模型不能看图，识别不了截图：换个能看图的模型，或用「文字」粘贴 JD")
             shots = st.file_uploader("JD 截图（一个岗位截了好几张可以一起传，按顺序选）",
                                      type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True,
-                                     key=f"jd_shots_{st.session_state.get('shots_gen', 0)}")
+                                     key=f"jd_shots_{st.session_state.get('shots_gen', 0)}", disabled=not can_see)
             if shots:
                 st.image([f.getvalue() for f in shots], width=96)
             if st.button("识别截图", disabled=not shots, type="primary", width="stretch"):

@@ -26,7 +26,9 @@ with st.container(border=True):
     st.markdown("##### ⬆️ 上传一场真实面试")
     st.caption("录音只在本机切段后发给模型转文字，转写稿和分析存在本机数据库里。"
                "已经有转写好的文字稿（如会议软件导出的 .txt / .srt / .docx）也可以直接传。")
-    f = st.file_uploader("面试录音或文字稿", type=recording.AUDIO_TYPES + recording.TEXT_TYPES, key="rec_file")
+    can_asr = ui.capability_note("asr", "当前模型不能转写录音，只能上传文字稿（.txt / .srt / .docx）")
+    f = st.file_uploader("面试录音或文字稿" if can_asr else "面试文字稿",
+                         type=(recording.AUDIO_TYPES if can_asr else []) + recording.TEXT_TYPES, key="rec_file")
     app_id = iu.app_select("关联到投递记录（可选，会带出公司、岗位和 JD）", "rc_app")
     app = next((r for r in iu.applications().to_dict("records") if r["id"] == app_id), None) if app_id else None
     c1, c2, c3 = st.columns([2, 2, 1])

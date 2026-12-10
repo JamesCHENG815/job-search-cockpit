@@ -382,3 +382,26 @@ def greeting() -> str:
 
 def today_str(d: date) -> str:
     return f"{d.month} 月 {d.day} 日 · 周{WEEKDAYS[d.weekday()]}"
+
+
+# ---------- 模型能力提示 ----------
+
+IMAGE_TYPES = ["png", "jpg", "jpeg", "webp"]
+DOC_TYPES = ["pdf", "docx", "txt", "md"]
+
+
+def jd_upload_types() -> list[str]:
+    """上传 JD 能选的文件类型：当前模型不能看图就不收截图"""
+    from . import llm
+    return (IMAGE_TYPES if llm.capabilities()["vision"] else []) + DOC_TYPES
+
+
+def capability_note(cap: str, text: str) -> bool:
+    """这项能力没开就显示一行提示 + 去模型设置的链接；返回能力开没开"""
+    from . import llm
+    if llm.capabilities()[cap]:
+        return True
+    a, b = st.columns([5, 1], vertical_alignment="center")
+    a.caption(f"⚠️ {text}")
+    b.page_link("views/settings.py", label="模型设置 →")
+    return False

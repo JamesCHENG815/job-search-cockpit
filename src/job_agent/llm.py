@@ -20,32 +20,94 @@ from openai import OpenAI
 from . import usage
 from .db import DATA_DIR, ROOT
 
-ENV_PATH = ROOT / ".env"
+ENV_PATH = Path(os.getenv("JOB_AGENT_ENV") or ROOT / ".env")  # 测试时可指向临时文件
 
+OFF = "none"  # 某项能力填这个 = 不用（关掉看图 / 录音转写 / 向量）
+
+# 预设：选了自动填地址和推荐模型。vision 留空 = 用对话模型看图；OFF = 这家不支持
 PRESETS = {
-    "deepseek": {"base_url": "https://api.deepseek.com", "model": "deepseek-v4-flash"},
-    "qwen": {"base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "qwen3.7-plus"},
-    "ollama": {"base_url": "http://localhost:11434/v1", "model": "qwen3:8b"},
+    "qwen": {"label": "通义千问（阿里云百炼）", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+             "model": "qwen3.7-plus", "vision": "", "asr": "qwen3-asr-flash", "embed": "text-embedding-v4",
+             "key_url": "https://bailian.console.aliyun.com/", "note": "四项能力都有，效果按它调过（推荐）"},
+    "deepseek": {"label": "DeepSeek", "base_url": "https://api.deepseek.com", "model": "deepseek-v4-flash",
+                 "vision": OFF, "asr": OFF, "embed": OFF, "key_url": "https://platform.deepseek.com/",
+                 "note": "只有对话：不能识别截图、不能转写录音，检索只用关键词"},
+    "ollama": {"label": "Ollama（本机，免费）", "base_url": "http://localhost:11434/v1", "model": "qwen3:8b",
+               "vision": OFF, "asr": OFF, "embed": OFF, "key_url": "",
+               "note": "数据不出本机；要先 ollama pull 模型。看图可填 qwen2.5vl 这类视觉模型，向量可填 bge-m3"},
+    "custom": {"label": "其他（兼容 OpenAI 接口）", "base_url": "", "model": "", "vision": OFF, "asr": OFF,
+               "embed": OFF, "key_url": "", "note": "自己填接口地址和模型名，各项能力用前先检测"},
 }
+ENV_KEYS = ["LLM_PROVIDER", "LLM_BASE_URL", "LLM_MODEL", "LLM_VISION_MODEL", "LLM_ASR_MODEL", "LLM_EMBED_MODEL"]
+
+
+def key_env(provider: str) -> str:
+    """每家服务的 Key 分开存（LLM_API_KEY_QWEN …）：换服务时不会把上一家的 Key 发给下一家"""
+    return f"LLM_API_KEY_{re.sub(r'[^A-Z0-9]', '_', provider.upper())}"
+
+
+def saved_key(provider: str) -> str:
+    """这家服务存过的 Key。旧版 .env 只有一个 LLM_API_KEY：只算当前服务的"""
+    load_dotenv(ENV_PATH, override=True)
+    own = os.getenv(key_env(provider), "").strip()
+    current = os.getenv("LLM_PROVIDER", "deepseek").strip().lower()
+    return own or (os.getenv("LLM_API_KEY", "").strip() if provider == current else "")
 
 
 def settings() -> dict:
+    """当前模型配置。每项能力单独一个模型：vision_model 留空 = 用对话模型；asr_model / embed_model 为空 = 不用"""
     load_dotenv(ENV_PATH, override=True)  # 每次重新读，改了 .env 不用重启
     provider = os.getenv("LLM_PROVIDER", "deepseek").strip().lower()
     preset = PRESETS.get(provider, {})
+
+    def pick(env: str, key: str) -> str:
+        v = os.getenv(env, "").strip() or preset.get(key, "")
+        return "" if v.lower() == OFF else v
+
+    vision_raw = os.getenv("LLM_VISION_MODEL", "").strip() or preset.get("vision", "")
     return {
         "provider": provider,
         "base_url": os.getenv("LLM_BASE_URL", "").strip() or preset.get("base_url", ""),
         "model": os.getenv("LLM_MODEL", "").strip() or preset.get("model", ""),
-        "api_key": os.getenv("LLM_API_KEY", "").strip() or ("ollama" if provider == "ollama" else ""),
-        # 识别截图用的模型；qwen3.7-plus 本身能看图，留空就用 LLM_MODEL
-        "vision_model": os.getenv("LLM_VISION_MODEL", "").strip(),
-        # 面试录音转文字用的模型（只有千问 / 百炼有）；留空用 qwen3-asr-flash
-        "asr_model": os.getenv("LLM_ASR_MODEL", "").strip() or ("qwen3-asr-flash" if provider == "qwen" else ""),
-        # 向量模型（生成项目描述时检索用）；千问默认 text-embedding-v4，DeepSeek 没有向量接口，
-        # ollama 要自己 pull 一个（如 bge-m3）再填。留空 = 只用关键词检索
-        "embed_model": os.getenv("LLM_EMBED_MODEL", "").strip() or ("text-embedding-v4" if provider == "qwen" else ""),
+        "api_key": os.getenv(key_env(provider), "").strip() or os.getenv("LLM_API_KEY", "").strip()
+        or ("ollama" if provider == "ollama" else ""),
+        # 识别截图用的模型；留空就用对话模型（qwen3.7-plus 能看图），none = 关掉
+        "vision_model": "" if vision_raw.lower() == OFF else vision_raw,
+        "vision_on": vision_raw.lower() != OFF,
+        # 面试录音转文字（千问 qwen3-asr-flash）；为空 = 只能传文字稿
+        "asr_model": pick("LLM_ASR_MODEL", "asr"),
+        # 向量模型（检索、JD 匹配用）；为空 = 只用关键词检索
+        "embed_model": pick("LLM_EMBED_MODEL", "embed"),
     }
+
+
+def capabilities() -> dict:
+    """四项能力开没开（只看配置，不调接口；真能不能用要在模型设置页检测）"""
+    s = settings()
+    return {"chat": bool(s["model"]), "vision": s["vision_on"] and bool(s["vision_model"] or s["model"]),
+            "asr": bool(s["asr_model"]), "embed": bool(s["embed_model"])}
+
+
+def save_settings(values: dict, api_key: str = "") -> None:
+    """把模型设置写回 .env（只改 ENV_KEYS 和 Key 那几行，其余不动）。api_key 非空 = 存成这家服务的 Key。
+    旧版的 LLM_API_KEY 先挪到原来那家服务名下再删掉，之后换服务不会误用"""
+    from dotenv import set_key, unset_key
+    ENV_PATH.parent.mkdir(parents=True, exist_ok=True)
+    ENV_PATH.touch(exist_ok=True)
+    load_dotenv(ENV_PATH, override=True)
+    old_provider = os.getenv("LLM_PROVIDER", "deepseek").strip().lower()
+    legacy = os.getenv("LLM_API_KEY", "").strip()
+    if legacy:
+        if not os.getenv(key_env(old_provider), "").strip():
+            set_key(str(ENV_PATH), key_env(old_provider), legacy, quote_mode="never")
+        unset_key(str(ENV_PATH), "LLM_API_KEY")
+    os.environ.pop("LLM_API_KEY", None)  # load_dotenv 只会设、不会删：进程里的旧值也要清掉
+    for k, v in values.items():
+        if k in ENV_KEYS and v is not None:
+            set_key(str(ENV_PATH), k, str(v).strip(), quote_mode="never")
+    if api_key.strip():
+        set_key(str(ENV_PATH), key_env(values.get("LLM_PROVIDER") or old_provider), api_key.strip(),
+                quote_mode="never")
 
 
 # ---------- 用量标签 ----------
@@ -75,10 +137,11 @@ def chat(messages: list[dict], temperature: float = 0.3, *, vision: bool = False
         raise RuntimeError(f"未知的 LLM_PROVIDER={s['provider']}，请在 .env 里填 LLM_BASE_URL 和 LLM_MODEL")
     model = model or s["model"]
     if vision:
+        if not s["vision_on"]:
+            raise RuntimeError("当前模型设置没有开「看图」，识别不了截图：去「模型设置」换成能看图的模型（如千问），"
+                               "或者直接粘贴 JD 文字")
         if s["vision_model"]:
             model = s["vision_model"]
-        elif s["provider"] == "deepseek":
-            raise RuntimeError("DeepSeek 不能识别图片：请把 LLM_PROVIDER 换成 qwen，或在 .env 里填 LLM_VISION_MODEL")
     extra = {"enable_thinking": False} if (not thinking and s["provider"] == "qwen") else None
     client = OpenAI(base_url=s["base_url"], api_key=s["api_key"], timeout=120)
     label, kind = task or _task.get(), kind or ("vision" if vision else "chat")
@@ -99,7 +162,8 @@ def transcribe(audio: bytes, mime: str = "audio/mpeg", task: str = "录音复盘
     """一段音频（≤ 5 分钟、≤ 10 MB）转文字，用 LLM_ASR_MODEL（默认 qwen3-asr-flash）"""
     asr = settings()["asr_model"]
     if not asr:
-        raise RuntimeError("录音转文字要用千问：把 LLM_PROVIDER 换成 qwen，或在 .env 里填 LLM_ASR_MODEL；也可以直接上传转写好的文字稿")
+        raise RuntimeError("当前模型设置没有开「录音转写」：去「模型设置」换成千问（qwen3-asr-flash），"
+                           "或者直接上传转写好的文字稿")
     data = f"data:{mime};base64,{base64.b64encode(audio).decode()}"
     content = [{"type": "input_audio", "input_audio": {"data": data}}]
     return chat([{"role": "user", "content": content}], temperature=0, model=asr, task=task, kind="asr")
@@ -128,7 +192,7 @@ def embed(texts: list[str]) -> list[list[float]]:
     s = settings()
     model = s["embed_model"]
     if not model:
-        raise RuntimeError(f"{s['provider']} 没有配置向量模型（.env 里的 LLM_EMBED_MODEL）")
+        raise RuntimeError(f"{s['provider']} 没有配置向量模型（模型设置里的「向量」）")
     if not s["api_key"]:
         raise RuntimeError("没有配置 LLM_API_KEY")
     texts = [(t or " ")[:2000] for t in texts]
@@ -213,3 +277,73 @@ def extract_jd_images(images: list[tuple[bytes, str]], task: str = "投递管理
     out = chat([{"role": "user", "content": content}], temperature=0, vision=True, thinking=False, task=task)
     data = parse_json(out)
     return {k: str(data.get(k, "") or "") for k in ("company", "position", "city", "summary", "jd_text")}
+
+
+# ---------- 逐项检测（模型设置页用） ----------
+
+CHECKS = {"chat": "对话", "json": "返回 JSON", "vision": "看图", "asr": "录音转写", "embed": "向量"}
+
+
+def _test_image() -> bytes:
+    """一张纯红色的小图：问模型是什么颜色"""
+    import io
+
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (96, 96), (220, 30, 30)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _test_audio() -> bytes:
+    """1 秒 440Hz 正弦波（wav）：只看接口通不通，转出来是空文字也算通过"""
+    import io
+    import math
+    import struct
+    import wave
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(2 * math.pi * 440 * i / 16000)))
+                               for i in range(16000)))
+    return buf.getvalue()
+
+
+def check(cap: str) -> dict:
+    """检测一项能力：真的调一次接口。返回 {status: ok / warn / fail / off, msg, model, ms}"""
+    global _embed_down_until
+    s, caps = settings(), capabilities()
+    model = {"vision": s["vision_model"] or s["model"], "asr": s["asr_model"], "embed": s["embed_model"]}.get(
+        cap, s["model"])
+    if cap in caps and not caps[cap]:
+        return {"status": "off", "msg": "没开", "model": "", "ms": 0}
+    t0 = time.time()
+    label = f"模型设置·检测{CHECKS[cap]}"
+    try:
+        if cap == "chat":
+            out = chat([{"role": "user", "content": "只回复四个字：连接成功"}], temperature=0, thinking=False, task=label)
+            res = ("ok", f"回复：{out[:40]}") if out else ("warn", "能调用，但回复是空的")
+        elif cap == "json":
+            out = chat([{"role": "user", "content": '只输出这个 JSON，不要任何其他文字：{"ok": true, "n": 3}'}],
+                       temperature=0, thinking=False, task=label)
+            res = ("ok", "能按要求返回 JSON") if parse_json(out).get("n") == 3 else ("warn", f"JSON 内容不对：{out[:60]}")
+        elif cap == "vision":
+            b64 = base64.b64encode(_test_image()).decode()
+            out = chat([{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                {"type": "text", "text": "这张图片是什么颜色？只回答一个字。"}]}],
+                temperature=0, vision=True, thinking=False, task=label)
+            res = ("ok", f"认出了颜色：{out[:10]}") if "红" in out else ("warn", f"能调用，但没认对颜色（回复：{out[:30]}）")
+        elif cap == "asr":
+            transcribe(_test_audio(), "audio/wav", task=label)
+            res = ("ok", "接口可用")
+        elif cap == "embed":
+            _embed_down_until = 0.0
+            v = embed([f"检测向量接口 {time.time()}"])[0]  # 带时间戳，不会命中缓存
+            res = ("ok", f"{len(v)} 维向量")
+        else:
+            raise ValueError(cap)
+    except Exception as e:  # noqa: BLE001
+        res = ("fail", str(e)[:200])
+    return {"status": res[0], "msg": res[1], "model": model, "ms": int((time.time() - t0) * 1000)}

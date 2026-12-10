@@ -184,8 +184,9 @@ def app_select(label: str, key: str) -> int | None:
 
 def setup_jd() -> tuple[str, str, str, int | None]:
     """上传 JD → (JD, 公司, 岗位, app_id)"""
+    ui.capability_note("vision", "当前模型不能看图，不收截图：请传 PDF / Word / 文本")
     files = st.file_uploader("上传投递公司的 JD（截图可多张，或 PDF / Word / 文本）", accept_multiple_files=True,
-                             type=["png", "jpg", "jpeg", "webp", "pdf", "docx", "txt", "md"], key="jd_files")
+                             type=ui.jd_upload_types(), key="jd_files")
     if st.button("🔍 识别 JD", disabled=not files):
         with st.spinner("正在识别 JD…（截图要多等一会儿）"):
             _read_jd(files)

@@ -132,9 +132,10 @@ def render_jd_target(role: str) -> str:
                 st.selectbox("选一条投递（只列出存了 JD 原文的）", list(labels), format_func=labels.get,
                              index=None, placeholder="选择投递", key="proj_jd_app", on_change=_pick_app_jd)
         elif src == JD_SOURCES[1]:
+            ui.capability_note("vision", "当前模型不能看图，不收截图：请传 PDF / Word / 文本")
             u1, u2 = st.columns([4, 1], vertical_alignment="bottom")
             u1.file_uploader("JD 截图（可多张）或 PDF / Word / 文本", key="jd_upload", accept_multiple_files=True,
-                             type=["png", "jpg", "jpeg", "webp", "pdf", "docx", "txt", "md"])
+                             type=ui.jd_upload_types())
             u2.button("识别", on_click=_read_jd_files, disabled=not ss.get("jd_upload"), width="stretch")
             if ss.get("jd_error"):
                 st.error(ss.pop("jd_error"))
@@ -439,9 +440,10 @@ def _jd_input() -> list[dict] | None:
                 st.selectbox("选一条投递（只列出存了 JD 原文的）", list(labels), format_func=labels.get, index=None,
                              placeholder="选择投递", key="jdm_jd_app", on_change=_jdm_pick_app_jd)
         elif src == JD_SOURCES[1]:
+            ui.capability_note("vision", "当前模型不能看图，不收截图：请传 PDF / Word / 文本")
             u1, u2 = st.columns([4, 1], vertical_alignment="bottom")
             u1.file_uploader("JD 截图（可多张）或 PDF / Word / 文本", key="jdmjd_upload", accept_multiple_files=True,
-                             type=["png", "jpg", "jpeg", "webp", "pdf", "docx", "txt", "md"])
+                             type=ui.jd_upload_types())
             u2.button("识别", on_click=_jdm_read_jd_files, disabled=not ss.get("jdmjd_upload"), width="stretch",
                       key="jdmjd_read")
             if ss.get("jdm_jd_error"):

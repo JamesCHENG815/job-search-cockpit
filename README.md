@@ -70,7 +70,7 @@ views/skill_map.py    后缀 → 技能、检索同义词
 views/mock_interview.py AI 模拟面试（选 JD / 简历 / 面试官 → 对话 → 评分）
 views/mock_history.py 面试记录
 views/recordings.py   面试录音复盘
-views/settings.py     模型设置 / 测试连接
+views/settings.py     模型设置：选服务（千问 / DeepSeek / Ollama / 其他兼容接口），对话 / 看图 / 录音转写 / 向量分别设，逐项检测；写进 .env（JOB_AGENT_ENV 可指向测试文件）
 views/usage.py        额度监控：每次调用 AI 的 tokens 和估算费用，按功能 / 每天 / 每月 / 模型看，可设单价和月预算
 src/job_agent/ui.py   页面共用的样式和组件
 .streamlit/config.toml  界面主题
