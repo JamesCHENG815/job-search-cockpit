@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS projects (   -- 项目库：「项目 → 简历」�
   period TEXT DEFAULT '',
   target_role TEXT NOT NULL,    -- 目标岗位：数据分析师 / AI 应用工程师
   bullets TEXT DEFAULT '',      -- 要点，一行一条
+  sources TEXT DEFAULT '',      -- 每条要点的出处，JSON：要点原文 → [文件路径 / 职责说明]
   created_at TEXT,
   updated_at TEXT,
   UNIQUE (name, target_role)
@@ -158,7 +159,8 @@ CREATE TABLE IF NOT EXISTS real_interviews (  -- 上传的真实面试录音：�
 # 旧库里没有的列：(表, 列, 类型)
 MIGRATIONS = [("applications", "contact_date", "TEXT"),
               ("applications", "phone_screen", "INTEGER DEFAULT 0"),
-              ("work_experience", "job_type", "TEXT DEFAULT '全职'")]
+              ("work_experience", "job_type", "TEXT DEFAULT '全职'"),
+              ("projects", "sources", "TEXT DEFAULT ''")]
 # 早期版本建表时用的列名 → 现在的列名（connect() 里自动 RENAME，已有数据不丢）
 RENAMES = [("education", "start", "start_date"), ("education", "end", "end_date"),
            ("work_experience", "start", "start_date"), ("work_experience", "end", "end_date")]
@@ -285,7 +287,7 @@ def interviews_df() -> pd.DataFrame:
 
 # ---------- 项目库 ----------
 
-PROJECT_FIELDS = ("name", "company", "role", "period", "target_role", "bullets")
+PROJECT_FIELDS = ("name", "company", "role", "period", "target_role", "bullets", "sources")
 
 
 def save_project(p: dict) -> tuple[int, bool]:

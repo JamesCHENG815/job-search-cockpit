@@ -1,6 +1,8 @@
 """「简历」分组四个页面共用的界面逻辑：生成项目描述 / 项目库 / 组装简历 / 后缀 → 技能。
 页面文件（views/resume_*.py、views/skill_map.py）只调这里的 render_*()。
 页面之间靠 session_state 传数据；切页时 Streamlit 会清掉没渲染的控件状态，keep_state() 负责保住。"""
+import difflib
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -163,25 +165,62 @@ def _kept(texts: list[str], keys: list[str], checks: dict) -> list[str]:
     return [t for t, k in zip(texts, keys) if checks.get(k, {}).get("status") != grounding.BAD]
 
 
-def render_checks(keys: list[str], checks: dict, materials: dict):
-    """一块内容（一个项目的要点 / 核心优势 / 技能）的来源和核对结果"""
-    rows = [checks[k] | {"key": k} for k in keys if k in checks]
-    if not rows:
-        return
-    bad = sum(r["status"] == grounding.BAD for r in rows)
-    weak = sum(r["status"] == grounding.WEAK for r in rows)
-    label = f"来源和核对：{len(rows) - bad - weak} 条有依据" + (f"，{weak} 条有夸大" if weak else "") \
-        + (f"，{bad} 条没依据（已从上面去掉）" if bad else "")
-    with st.expander(label, expanded=bool(bad or weak)):
-        st.dataframe(pd.DataFrame([{
-            "": grounding.ICON.get(r["status"], ""), "内容": r["text"],
-            "来源": "；".join("职责说明" if i == grounding.NOTE_ID else
-                             f"{i} {materials[i]['path']}" if i in materials else f"{i}（不存在）" for i in r["src"])
-                    or "（没标）",
-            "说明 / 改写建议": "　".join(x for x in (r["reason"], f"建议：{r['fix']}" if r["fix"] else "") if x)}
-            for r in rows]), hide_index=True, width="stretch",
-            column_config={"": st.column_config.TextColumn(width=30), "内容": st.column_config.TextColumn(width="large"),
-                           "来源": st.column_config.TextColumn(width="medium")})
+def source_labels(ids: list[str], materials: dict) -> list[str]:
+    """来源编号 → 给人看的出处：文件路径 / 职责说明（编号每次生成都会变，所以存路径）"""
+    return ["职责说明" if i == grounding.NOTE_ID else materials[i]["path"] if i in materials else f"{i}（不在材料里）"
+            for i in ids]
+
+
+def gen_items(result: dict, checks: dict, materials: dict) -> dict[str, dict]:
+    """生成结果里每一条（经历 P1-1… / 优势 S1… / 技能 K1…）的原文、出处和核对结果"""
+    out = {}
+    for c in grounding.claims(result):
+        ck = checks.get(c["key"], {})
+        out[c["key"]] = {"text": c["text"], "sources": source_labels(c["src"], materials),
+                         "status": ck.get("status", ""), "reason": ck.get("reason", ""), "fix": ck.get("fix", "")}
+    return out
+
+
+def _match(line: str, items: list[dict]) -> tuple[dict | None, bool]:
+    """文本框里的一行对应生成的哪一条：原样 → (条目, False)；改过一些 → (最像的条目, True)；新写的 → (None, False)"""
+    line = line.strip()
+    for it in items:
+        if it["text"].strip() == line:
+            return it, False
+    best = max(items, key=lambda it: difflib.SequenceMatcher(None, it["text"], line).ratio(), default=None)
+    if best and difflib.SequenceMatcher(None, best["text"], line).ratio() >= 0.6:
+        return best, True
+    return None, False
+
+
+def render_sources(text: str, items: list[dict]) -> dict[str, list[str]]:
+    """文本框下面逐条显示出处（跟着文本框的改动走），返回 {这一行: [出处]}，保存时一起存。
+    生成时被判「没依据」、已从文本框去掉的，列在最后。"""
+    lines = [x.strip() for x in text.splitlines() if x.strip()]
+    if not lines and not items:
+        return {}
+    md, mapping, used = [], {}, set()
+    for n, line in enumerate(lines, 1):
+        short = line if len(line) <= 40 else line[:40] + "…"
+        it, edited = _match(line, items)
+        if it is None:
+            md.append(f"{n}. ✍️ {short}  \n   :gray[出处：没有，这一条是手动写的，保存前确认有材料支撑]")
+            mapping[line] = []
+            continue
+        used.add(id(it))
+        mapping[line] = it["sources"]
+        icon = grounding.ICON.get(it["status"], "📎")
+        src = "；".join(f"`{s}`" for s in it["sources"]) or "（模型没标）"
+        extra = "　:gray[（改过，出处沿用原来那条）]" if edited else ""
+        note = "　".join(x for x in (it["reason"], f"建议：{it['fix']}" if it["fix"] else "") if x) \
+            if it["status"] in (grounding.WEAK, grounding.BAD) else ""
+        md.append(f"{n}. {icon} {short}  \n   :gray[出处：]{src}{extra}" + (f"  \n   :orange[{note}]" if note else ""))
+    dropped = [it for it in items if id(it) not in used and it["status"] == grounding.BAD]
+    st.markdown("**每条出处**  \n" + "\n".join(md) if md else "")
+    if dropped:
+        st.markdown(":red[已去掉的（没依据）：]  \n" + "\n".join(
+            f"- ❌ ~~{it['text']}~~ :gray[{it['reason']}]" for it in dropped))
+    return mapping
 
 
 def render_result(res: dict):
@@ -189,6 +228,7 @@ def render_result(res: dict):
     result, role = res["result"], res["role"]
     checks = res.get("checks") or {}
     materials = {m["id"]: m for m in res.get("materials") or []}
+    items = gen_items(result, checks, materials)
     gen = ss.get("result_gen", 0)
     existing = {p["name"] for p in db.list_projects(role)}
     with st.container(border=True):
@@ -223,10 +263,11 @@ def render_result(res: dict):
                 period = c4.text_input("时间", key=f"pp_{gen}_{i}")
                 bullets = st.text_area("要点（一行一条）", key=f"pb_{gen}_{i}",
                                        height=40 + 26 * max(3, len(p["bullets"])))
-                render_checks(bkeys, checks, materials)
+                sources = render_sources(bullets, [items[k] for k in bkeys if k in items])
                 if keep and name.strip():
                     edited_projects.append({"name": name, "company": company, "role": prole, "period": period,
-                                            "target_role": role, "bullets": bullets})
+                                            "target_role": role, "bullets": bullets,
+                                            "sources": json.dumps(sources, ensure_ascii=False)})
         skeys = [f"S{j + 1}" for j in range(len(result["strengths"]))]
         kkeys = [f"K{j + 1}" for j in range(len(result["skills"]))]
         ss.setdefault(f"keep_s_{gen}", bool(result["strengths"]))
@@ -238,11 +279,12 @@ def render_result(res: dict):
                                  help=f"保存后会替换项目库里「{role}」原来的核心优势")
             strengths = st.text_area("核心优势（一行一条）", key=f"ps_{gen}",
                                      height=40 + 26 * max(3, len(result["strengths"])))
-            render_checks(skeys, checks, materials)
+            render_sources(strengths, [items[k] for k in skeys if k in items])
             skills = _kept(result["skills"], kkeys, checks)
             if result["skills"]:
-                st.caption("技能关键词（只列有依据的）：" + "、".join(skills))
-                render_checks(kkeys, checks, materials)
+                st.markdown("**技能关键词**（只列有依据的）：  \n" + "\n".join(
+                    f"- {it['text']}　:gray[出处：]" + ("；".join(f"`{x}`" for x in it["sources"]) or "（模型没标）")
+                    for k in kkeys if k in items and (it := items[k])["text"] in skills))
         s1, s2, _ = st.columns([1.4, 1.2, 3])
         if s1.button("💾 保存到项目库", type="primary", width="stretch",
                      disabled=not edited_projects and not keep_s):
@@ -261,6 +303,24 @@ def render_result(res: dict):
         s2.download_button("导出 Markdown", projects.library_markdown(
             edited_projects, {role: strengths.splitlines()} if keep_s else {}, title=f"项目描述 - {role}"
         ).encode("utf-8"), file_name=f"项目描述_{role}.md", mime="text/markdown", width="stretch", key="dl_result")
+
+
+def bullets_with_sources(p: dict) -> str:
+    """项目库里的一个项目：每条要点下面带出处（以前保存、没有出处记录的标出来）"""
+    try:
+        src = json.loads(p.get("sources") or "{}")
+    except ValueError:
+        src = {}
+    out = []
+    for b in (x.strip() for x in (p.get("bullets") or "").splitlines()):
+        if not b:
+            continue
+        if b in src:
+            where = "；".join(f"`{x}`" for x in src[b]) or "没有（手动写的）"
+        else:
+            where = "没有记录（保存时还没有出处功能，或保存后改过）"
+        out.append(f"- {b}  \n  :gray[出处：]{where}")
+    return "\n".join(out)
 
 
 def project_label(p: dict, show_target: bool = False) -> str:
@@ -293,7 +353,7 @@ def render_library():
                 st.caption("这个目标岗位下还没有项目。")
             for p in view:
                 with st.expander(project_label(p, show_target=pick == "全部"), expanded=False):
-                    st.markdown("\n".join(f"- {b}" for b in p["bullets"].splitlines() if b.strip()) or "（没有要点）")
+                    st.markdown(bullets_with_sources(p) or "（没有要点）")
                     st.caption(f"目标岗位：{p['target_role']} · 更新于 {p['updated_at'][:16].replace('T', ' ')}")
                     d1, d2, _ = st.columns([1.2, 1, 3])
                     d1.download_button("导出 Markdown", "\n".join(projects.project_markdown(p)).encode("utf-8"),
