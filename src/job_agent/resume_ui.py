@@ -10,7 +10,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from . import db, grounding, llm, projects, resume_docx, ui
+from . import db, grounding, jd_match, llm, projects, resume_docx, ui
 
 ss = st.session_state
 ROLES = list(projects.ROLE_GUIDE)
@@ -21,7 +21,7 @@ PAGE_ASSEMBLE = "views/resume_assemble.py"
 PAGE_SKILLS = "views/skill_map.py"
 
 # 「生成」页和「模拟面试」页（mi_）里要跨页面保留的控件状态（data_editor 不能这样保，单独同步到 proj_files）
-_KEEP_PREFIXES = ("proj_", "keep_", "pn_", "pc_", "pr_", "pp_", "pb_", "ps_", "mi_")
+_KEEP_PREFIXES = ("proj_", "keep_", "pn_", "pc_", "pr_", "pp_", "pb_", "ps_", "mi_", "asm_")
 
 
 def keep_state() -> None:
@@ -384,6 +384,162 @@ def render_library():
                         st.rerun()
 
 
+# ---------- 组装简历：按 JD 推荐项目 + 匹配度 ----------
+
+def proj_option(p: dict) -> str:
+    return f"{p['name']} · {p['company'] or '个人项目'}（{p['target_role']}）"
+
+
+def _asm_pick_app_jd():
+    row = db.list_df()
+    row = row[row["id"] == ss.get("asm_jd_app")]
+    if not row.empty:
+        ss["asm_jd"] = str(row.iloc[0]["jd_text"] or "")
+
+
+def _asm_read_jd_files():
+    from . import interview
+    ups = ss.get("asmjd_upload") or []
+    try:
+        ss["asm_jd"] = interview.read_jd_upload([(f.name, f.getvalue()) for f in ups])["jd_text"]
+        ss.pop("asm_jd_error", None)
+    except Exception as e:  # noqa: BLE001
+        ss["asm_jd_error"] = f"识别失败：{e}"
+
+
+def _asm_matrix(reqs: list[dict], units: list[dict]):
+    """匹配矩阵按（要求, 证据文本）缓存在 session 里：页面每次刷新都要用，别每次都重算向量"""
+    key = (tuple(r["id"] + r["text"] for r in reqs), tuple(u["text"] for u in units))
+    cache = ss.setdefault("_asm_matrix_cache", {})
+    if key not in cache:
+        if len(cache) > 20:
+            cache.clear()
+        cache[key] = jd_match.match_matrix(reqs, units, projects.load_synonyms(), jd_match.embedder())
+    return cache[key]
+
+
+def render_jd_recommend(lib: list[dict], works: list[dict]):
+    """组装简历第一块：选 JD → 拆要求 → 从项目库推荐项目，一键勾选"""
+    with st.container(border=True):
+        st.markdown("##### 🎯 按 JD 推荐项目（可选）")
+        st.caption("给一份 JD：先拆成一条条要求，再从项目库里挑最能覆盖这些要求的项目（会照顾覆盖面，不推荐两个讲同一件事的），"
+                   "下面还会算这份简历对 JD 的匹配度、列出缺的关键词。")
+        src = st.radio("JD 从哪来", JD_SOURCES, key="asm_jd_src", horizontal=True, label_visibility="collapsed")
+        if src == JD_SOURCES[0]:
+            df = db.list_df()
+            df = df[df["jd_text"].fillna("").str.strip() != ""]
+            if df.empty:
+                st.caption("投递列表里还没有存了 JD 原文的投递，可以换成上传或粘贴。")
+            else:
+                labels = {int(r.id): f"{r.company} · {r.position}" for r in df.itertuples()}
+                st.selectbox("选一条投递（只列出存了 JD 原文的）", list(labels), format_func=labels.get, index=None,
+                             placeholder="选择投递", key="asm_jd_app", on_change=_asm_pick_app_jd)
+        elif src == JD_SOURCES[1]:
+            u1, u2 = st.columns([4, 1], vertical_alignment="bottom")
+            u1.file_uploader("JD 截图（可多张）或 PDF / Word / 文本", key="asmjd_upload", accept_multiple_files=True,
+                             type=["png", "jpg", "jpeg", "webp", "pdf", "docx", "txt", "md"])
+            u2.button("识别", on_click=_asm_read_jd_files, disabled=not ss.get("asmjd_upload"), width="stretch",
+                      key="asmjd_read")
+            if ss.get("asm_jd_error"):
+                st.error(ss.pop("asm_jd_error"))
+        jd = st.text_area("JD 原文（可以改）", key="asm_jd", height=130,
+                          placeholder="选投递 / 识别上传后会填在这里，也可以直接粘贴 JD")
+        b1, b2 = st.columns([1, 3], vertical_alignment="center")
+        if b1.button("🔍 分析 JD", type="primary", disabled=not jd.strip(), width="stretch", key="asmjd_analyze"):
+            with st.spinner("正在拆 JD 要求…"):
+                try:
+                    ss["asm_reqs"] = {"jd": jd.strip(), "reqs": jd_match.extract_requirements(jd)}
+                    ss.pop("asm_verified", None)
+                except Exception as e:  # noqa: BLE001
+                    st.error(f"分析失败：{e}")
+        data = ss.get("asm_reqs")
+        if not data:
+            return None
+        if data["jd"] != jd.strip():
+            b2.caption(":orange[JD 改过了，下面还是上一次的分析，点「分析 JD」重新拆。]")
+        reqs = data["reqs"]
+        if not reqs:
+            st.warning("没从这份 JD 里拆出要求，检查一下 JD 原文。")
+            return None
+        with st.expander(f"JD 要求：{len(reqs)} 条（必须 {sum(r['level'] == jd_match.MUST for r in reqs)} 条）"):
+            st.dataframe(pd.DataFrame([{"编号": r["id"], "要求": r["text"], "类型": r["kind"], "": r["level"],
+                                        "关键词": "、".join(r["keywords"])} for r in reqs]),
+                         hide_index=True, width="stretch",
+                         column_config={"要求": st.column_config.TextColumn(width="large")})
+        if not lib:
+            st.caption("项目库还是空的，没有可推荐的项目；下面仍然可以看匹配度。")
+            return reqs
+        units = jd_match.project_units(lib)
+        base_units = jd_match.other_units(works, [], "")
+        matrix, vec = _asm_matrix(reqs, units + base_units)
+        base = [max([row[len(units) + j] for j in range(len(base_units))], default=0.0) for row in matrix]
+        recs = jd_match.recommend(reqs, lib, units, [row[:len(units)] for row in matrix], base=base)
+        short = {r["id"]: r["text"][:14] + ("…" if len(r["text"]) > 14 else "") for r in reqs}
+        st.markdown("**推荐的项目**" + ("（已经算上工作经历覆盖到的要求）" if works else ""))
+        st.dataframe(pd.DataFrame([{
+            "": "⭐ 推荐" if x["recommended"] else "", "项目": proj_option(x["project"]),
+            "匹配度": round(x["score"] * 100), "能覆盖的要求": "；".join(f"{i} {short[i]}" for i in x["covers"]) or "—"}
+            for x in recs]), hide_index=True, width="stretch",
+            column_config={"": st.column_config.TextColumn(width=70),
+                           "匹配度": st.column_config.ProgressColumn("匹配度", min_value=0, max_value=100, format="%d%%",
+                                                                   width="small"),
+                           "能覆盖的要求": st.column_config.TextColumn(width="large")})
+        picked = [proj_option(x["project"]) for x in recs if x["recommended"]]
+        c1, c2 = st.columns([1.3, 3], vertical_alignment="center")
+        if c1.button("✅ 按推荐勾选项目", disabled=not picked, width="stretch", key="asmjd_apply"):
+            ss["asm_pick_proj"] = picked
+            st.toast("已勾选推荐的项目，见下面「选择放进这份简历的内容」")
+        c2.caption("匹配度 = 这个项目自己能覆盖多少要求（必须项算 2 倍）；⭐ 是一起放进简历覆盖面最大的组合。"
+                   + ("语义匹配（向量）已开。" if vec == "已开" else
+                      "只按关键词和同义词匹配（当前模型服务没有向量接口）。" if vec == "没开" else vec))
+        return reqs
+
+
+def render_jd_coverage(reqs: list[dict], projects_: list[dict], works: list[dict], strengths: list[str],
+                       skills: str):
+    """选好内容后：这份简历对 JD 的匹配度、每条要求的情况、缺的关键词；可让 AI 逐条核对"""
+    units = jd_match.project_units(projects_) + jd_match.other_units(works, strengths, skills)
+    with st.container(border=True):
+        st.markdown("##### 📊 这份简历和 JD 的匹配度")
+        if not units:
+            st.caption("先在上面选项目 / 工作经历，或填核心优势、技能。")
+            return
+        matrix, _ = _asm_matrix(reqs, units)
+        cov = jd_match.coverage(reqs, units, matrix)
+        sig = (tuple(r["id"] + r["text"] for r in reqs), tuple(u["text"] for u in units))
+        verified = ss.get("asm_verified")
+        if verified and verified["sig"] == sig:
+            cov = verified["cov"]
+        n = {k: sum(r["status"] == k for r in cov["rows"]) for k in (jd_match.OK, jd_match.PART, jd_match.MISS)}
+        m1, m2, m3 = st.columns([1, 1.4, 1.8], vertical_alignment="center")
+        m1.metric("匹配度", f"{cov['score']:.0%}", help="AI 核对后" if cov.get("verified") else "本地估算")
+        m2.markdown(("**AI 核对后**" if cov.get("verified") else "**本地估算**") + f"  \n✅ 有支撑 {n[jd_match.OK]} 条  \n🟡 部分支撑 {n[jd_match.PART]} 条  \n❌ 缺少 {n[jd_match.MISS]} 条")
+        if m3.button("🤖 AI 逐条核对（约 10-30 秒）", width="stretch", key="asmjd_verify",
+                     disabled=bool(cov.get("verified"))):
+            with st.spinner("AI 正在逐条核对…"):
+                try:
+                    ss["asm_verified"] = {"sig": sig, "cov": jd_match.verify(reqs, units, cov)}
+                    st.rerun()
+                except Exception as e:  # noqa: BLE001
+                    st.error(f"核对失败：{e}")
+        m3.caption("必须项算 2 倍、部分支撑算一半。只是参考分，不是招聘系统的打分。"
+                   + ("改了选择会回到本地估算。" if cov.get("verified") else ""))
+        st.dataframe(pd.DataFrame([{
+            "": jd_match.ICON[r["status"]], "要求": f"{r['id']} {r['text']}", "级别": r["level"],
+            "简历里对应的内容": r["evidence"], "建议": r["suggestion"]} for r in cov["rows"]]),
+            hide_index=True, width="stretch",
+            column_config={"": st.column_config.TextColumn(width=30), "要求": st.column_config.TextColumn(width="medium"),
+                           "级别": st.column_config.TextColumn(width=50),
+                           "简历里对应的内容": st.column_config.TextColumn(width="medium"),
+                           "建议": st.column_config.TextColumn(width="medium")})
+        miss = jd_match.missing_keywords(reqs, units, projects.load_synonyms())
+        if miss:
+            st.markdown("**JD 里有、简历里一个字都没出现的关键词**（投递系统常按字面筛；确实做过的，改项目描述 / 技能时用上这些说法）：  \n"
+                        + "　".join(f"`{k}`" for k in miss))
+        if n[jd_match.MISS] and not cov.get("verified"):
+            st.caption("「缺少」的不会替你编进简历：点「AI 逐条核对」会给出「如果做过，可以补充…」的建议。")
+
+
 def render_assemble():
     """组装简历：个人信息 / 教育 / 工作经历存在本地数据库，项目从项目库里挑，生成 Word"""
     st.caption("个人信息、教育和工作经历只存在本机的 data/ 数据库里（不进 git），填一次下次自动带出。")
@@ -449,17 +605,19 @@ def render_assemble():
     lib = db.list_projects()
     strengths = db.list_strengths()
     edus, works = db.list_education(), db.list_work()
+    reqs = render_jd_recommend(lib, works)
     with st.container(border=True):
         st.markdown("##### 📄 选择放进这份简历的内容")
         prof = db.get_profile()
         edu_lab = {f"{e['school']} · {e['degree']} {e['major']}".strip(): e for e in edus}
         work_lab = {f"{w['company']} · {db.work_title(w)}".strip(" ·"): w for w in works}
-        proj_lab = {f"{p['name']} · {p['company'] or '个人项目'}（{p['target_role']}）": p for p in lib}
+        proj_lab = {proj_option(p): p for p in lib}
         a1, a2 = st.columns(2, gap="medium")
         pick_edu = a1.multiselect("教育经历", list(edu_lab), default=list(edu_lab), placeholder="不放")
         pick_work = a2.multiselect("工作经历", list(work_lab), default=list(work_lab), placeholder="不放")
+        ss["asm_pick_proj"] = [x for x in ss.get("asm_pick_proj", []) if x in proj_lab][:4]
         pick_proj = st.multiselect("项目经历（从项目库里选，建议 2 个；按选择的先后排序）", list(proj_lab),
-                                   max_selections=4, placeholder="选项目")
+                                   max_selections=4, placeholder="选项目", key="asm_pick_proj")
         if len(pick_proj) > 2:
             st.caption(":orange[选了超过 2 个项目，一页可能放不下。]")
         if not lib:
@@ -483,6 +641,9 @@ def render_assemble():
                                file_name=f"{projects.safe_name(prof['name'] or '简历')}_简历.docx",
                                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                                key="dl_docx")
+    if reqs:
+        render_jd_coverage(reqs, [proj_lab[x] for x in pick_proj], [work_lab[x] for x in pick_work],
+                           strengths_text.splitlines() if src != "不放" else [], skills)
 
 
 def render_generate():

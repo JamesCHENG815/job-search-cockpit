@@ -74,6 +74,7 @@ DEFAULT_SYNONYMS = [
     ["归因", "attribution", "拆解"],
     ["取数", "SQL", "查询", "query", "select"],
     ["清洗", "cleaning", "预处理", "缺失值", "去重", "pandas"],
+    ["Python", "pandas", "numpy", "scipy", "sklearn", "scikit-learn", "jupyter"],
     ["可视化", "visualization", "图表", "chart", "matplotlib", "seaborn", "plotly"],
     ["预测", "forecast", "回归", "regression", "时间序列"],
     ["汇报", "报告", "report", "复盘", "周报", "PPT"],
