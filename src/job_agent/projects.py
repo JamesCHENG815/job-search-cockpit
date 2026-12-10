@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import zipfile
 from collections import Counter
@@ -56,6 +57,59 @@ def save_skill_map(m: dict[str, str]) -> None:
         if k and v:
             clean[k if k.startswith(".") else "." + k] = v
     SKILL_MAP_PATH.write_text(json.dumps(clean, ensure_ascii=False, indent=2), "utf-8")
+
+
+# ---------- 检索同义词（可在界面里改，存到 data/synonyms.json） ----------
+# 检索是按字面打分的：查询里写「留存」，文件里写「retention」就对不上。
+# 查询里出现一组里的任何一个词，就把这组其他的词一起加进查询。
+
+DEFAULT_SYNONYMS = [
+    # 数据分析
+    ["留存", "retention", "复购", "回访", "cohort"],
+    ["看板", "dashboard", "报表", "仪表盘", "BI", "Tableau", "Power BI"],
+    ["A/B", "AB 实验", "实验", "显著性", "假设检验", "ttest", "p-value", "uplift"],
+    ["转化", "conversion", "漏斗", "funnel"],
+    ["指标", "metric", "KPI", "口径"],
+    ["用户分群", "用户画像", "segmentation", "RFM", "聚类", "cluster"],
+    ["归因", "attribution", "拆解"],
+    ["取数", "SQL", "查询", "query", "select"],
+    ["清洗", "cleaning", "预处理", "缺失值", "去重", "pandas"],
+    ["可视化", "visualization", "图表", "chart", "matplotlib", "seaborn", "plotly"],
+    ["预测", "forecast", "回归", "regression", "时间序列"],
+    ["汇报", "报告", "report", "复盘", "周报", "PPT"],
+    # AI 应用
+    ["RAG", "检索增强", "检索", "retrieval", "向量", "embedding", "召回", "recall", "rerank"],
+    ["Prompt", "提示词", "few-shot", "system prompt"],
+    ["Agent", "智能体", "工具调用", "function calling", "tool"],
+    ["评测", "eval", "evaluation", "准确率", "accuracy", "测试集", "benchmark"],
+    ["大模型", "LLM", "GPT", "Qwen", "千问", "DeepSeek", "OpenAI"],
+    ["微调", "fine-tune", "finetune", "LoRA", "SFT"],
+    ["部署", "deploy", "Docker", "FastAPI", "接口", "API", "服务"],
+    ["爬虫", "crawler", "scrapy", "采集", "requests"],
+    ["自动化", "automation", "定时任务", "调度", "airflow"],
+]
+SYNONYMS_PATH = Path(os.getenv("JOB_AGENT_SYNONYMS") or DATA_DIR / "synonyms.json")  # 测试时可指向临时文件
+
+
+def load_synonyms() -> list[list[str]]:
+    if SYNONYMS_PATH.exists():
+        try:
+            data = json.loads(SYNONYMS_PATH.read_text("utf-8"))
+            return [[str(t) for t in g if str(t).strip()] for g in data if isinstance(g, list)]
+        except (ValueError, OSError):
+            pass
+    return [list(g) for g in DEFAULT_SYNONYMS]
+
+
+def parse_synonym_line(line: str) -> list[str]:
+    """界面上一行一组，用逗号 / 顿号分隔"""
+    return [t.strip() for t in re.split(r"[,，、;；]", str(line or "")) if t.strip()]
+
+
+def save_synonyms(groups: list[list[str]]) -> None:
+    SYNONYMS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    clean = [g for g in ([t.strip() for t in grp if t and t.strip()] for grp in groups) if len(g) >= 2]
+    SYNONYMS_PATH.write_text(json.dumps(clean, ensure_ascii=False, indent=1), "utf-8")
 
 
 # ---------- 扫描 ----------
@@ -257,6 +311,124 @@ def _summarize(p: Path, n: int) -> str:
     return ""
 
 
+# ---------- 读全文切片段（给检索用） ----------
+# 摘要只有几百字（导入、函数名、前几条注释），文件深处的内容检索不到。
+# 这里按文件结构切：代码按函数 / 类，SQL 按语句，notebook 按单元格，表格按工作表，文档按段落 / 页。
+
+CHUNK_SIZE = 360      # 每段最多字数（太长的段截断）
+MAX_CHUNKS = 80       # 每个文件最多切这么多段
+_CHUNK_CACHE: dict[tuple, list[str]] = {}
+
+
+def _pack(parts: list[str], size: int = CHUNK_SIZE) -> list[str]:
+    """把小段（段落、行）拼成不超过 size 字的片段；单段太长先按行拆，单行太长按字数切开（不丢后半段）"""
+    pieces = []
+    for x in parts:
+        for line in (x.splitlines() if len(x) > size else [x]):
+            line = re.sub(r"[ \t]+", " ", line).strip()
+            pieces += [line[i:i + size] for i in range(0, len(line), size)]
+    out, cur = [], ""
+    for x in pieces:
+        if not x:
+            continue
+        if cur and len(cur) + len(x) + 1 > size:
+            out.append(cur)
+            cur = ""
+        cur = f"{cur}\n{x}" if cur else x
+    if cur:
+        out.append(cur)
+    return out
+
+
+def _split_code(src: str, pattern: str) -> list[str]:
+    """按顶层定义切代码：pattern 匹配到的行开始一段新的"""
+    blocks, cur = [], []
+    for line in src.splitlines():
+        if re.match(pattern, line) and cur:
+            blocks.append("\n".join(cur))
+            cur = []
+        cur.append(line)
+    if cur:
+        blocks.append("\n".join(cur))
+    return blocks
+
+
+def _long_blocks(blocks: list[str]) -> list[str]:
+    """函数 / 语句太长就按行拆成几段，后面几段开头带上第一行（函数签名），检索和看材料时知道是哪个函数"""
+    out = []
+    for b in blocks:
+        if not b.strip():
+            continue
+        if len(b) <= CHUNK_SIZE:
+            out.append(b.strip())
+            continue
+        head = b.strip().splitlines()[0][:80]
+        parts = _pack(b.splitlines())
+        out += [parts[0]] + [f"{head} …\n{x}" for x in parts[1:]]
+    return out
+
+
+def file_chunks(p: Path) -> list[str]:
+    """读文件全文，按结构切成片段；读不了返回 []。按（路径, 修改时间, 大小）缓存"""
+    try:
+        st_ = p.stat()
+        key = (str(p), st_.st_mtime, st_.st_size)
+    except OSError:
+        return []
+    if st_.st_size > MAX_SUMMARY_MB * 1024 * 1024 and p.suffix.lower() not in TEXT_EXTS | {".csv"}:
+        return []
+    if key not in _CHUNK_CACHE:
+        try:
+            chunks = _file_chunks(p)
+        except Exception:  # noqa: BLE001  读坏文件就当读不了
+            chunks = []
+        _CHUNK_CACHE[key] = [c for c in chunks if c.strip()][:MAX_CHUNKS]
+    return _CHUNK_CACHE[key]
+
+
+def _file_chunks(p: Path) -> list[str]:
+    ext = p.suffix.lower()
+    if ext == ".py":
+        return _long_blocks(_split_code(_read_text(p), r"(?:async\s+)?def |class |@|if __name__"))
+    if ext in {".js", ".ts", ".java", ".go"}:
+        return _long_blocks(_split_code(
+            _read_text(p), r"(?:export\s+)?(?:async\s+)?(?:function|class|def|func|public|private)\b"))
+    if ext == ".sql":
+        # 按分号切语句，语句前面的注释跟着这条语句
+        return _long_blocks([s for s in re.split(r";\s*\n", _read_text(p)) if re.search(r"\w", s)])
+    if ext == ".ipynb":
+        nb = json.loads(_read_text(p, 5_000_000))
+        return _pack(["".join(c.get("source", [])) for c in nb.get("cells", [])])
+    if ext in {".xlsx", ".xlsm"}:
+        import openpyxl
+        wb = openpyxl.load_workbook(p, read_only=True, data_only=True)
+        out = []
+        for ws in wb.worksheets[:20]:
+            rows = [" | ".join(str(v) for v in r if v not in (None, "")) for r in ws.iter_rows(max_row=6, values_only=True)]
+            out.append(_clip(f"[工作表 {ws.title}]\n" + "\n".join(r for r in rows if r), CHUNK_SIZE))
+        wb.close()
+        return out
+    if ext == ".csv":
+        return [_clip("\n".join(_read_text(p, 8192).splitlines()[:6]), CHUNK_SIZE)]
+    if ext == ".docx":
+        with zipfile.ZipFile(p) as z:
+            return _pack(_xml_text(z, ["word/document.xml"]).splitlines())
+    if ext == ".pptx":
+        with zipfile.ZipFile(p) as z:
+            slides = sorted((x for x in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", x)),
+                            key=lambda x: int(re.search(r"\d+", x.rsplit("/", 1)[1]).group()))
+            return [_clip(f"[第 {i} 页] " + _xml_text(z, [s]), CHUNK_SIZE) for i, s in enumerate(slides[:40], 1)]
+    if ext == ".pdf":
+        from pypdf import PdfReader
+        out = []
+        for i, pg in enumerate(PdfReader(p).pages[:30], 1):
+            out += _pack([f"[第 {i} 页]"] + (pg.extract_text() or "").splitlines())
+        return out
+    if ext in TEXT_EXTS:
+        return _pack(re.split(r"\n\s*\n", _read_text(p, 300_000)))
+    return []
+
+
 # ---------- 生成 ----------
 
 ROLE_GUIDE = {
@@ -367,7 +539,8 @@ def build_prompt(folder: str | Path, files: pd.DataFrame, role: str, company: st
     root = Path(folder)
     st_ = stats(files)
     materials, usage = grounding.select_materials(root, files, retrieval_query(role, jd, notes), summarize_file,
-                                                  budget=budget)
+                                                  budget=budget, chunker=file_chunks, synonyms=load_synonyms(),
+                                                  expand_from="\n".join([role, jd, notes]))
     text = grounding.materials_text(materials)
     if usage["omitted"]:
         text += f"\n（另有 {usage['omitted']} 个文件和岗位关系不大、因篇幅省略，见上面的统计）"

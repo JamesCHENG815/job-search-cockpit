@@ -584,9 +584,13 @@ def render_generate():
                                                           notes, period=ss.get("proj_period", ""), jd=jd)
             if usage:
                 st.caption(f"已勾选 {usage['files']} 个文件：按和{'JD' if jd else '岗位'}、职责说明的相关程度读了 "
-                           f"{usage['read']} 个的内容，取了 {usage['summarized']} 个文件的片段，共交给 AI {usage['listed']} 个"
+                           f"{usage['read']} 个的全文（切成 {usage.get('chunks', 0)} 段），取了 {usage['summarized']} "
+                           f"个文件的片段，共交给 AI {usage['listed']} 个"
                            + (f"，{usage['omitted']} 个相关度低的省略" if usage["omitted"] else "")
                            + f"；prompt 约 {usage['chars']} 字")
+                if usage.get("expanded"):
+                    st.caption("检索时按同义词表多找了：" + "、".join(usage["expanded"][:20])
+                               + ("…" if len(usage["expanded"]) > 20 else "") + "（同义词表在「后缀 → 技能」页改）")
                 with st.expander("查看检索到的材料（按相关度排序）"):
                     st.dataframe(pd.DataFrame([{"编号": m["id"], "文件": m["path"], "相关度": m["score"],
                                                 "内容片段": len(m["snippets"]), "说明": m["note"]}
@@ -634,4 +638,21 @@ def render_skill_map():
             st.rerun()
         if k2.button("恢复默认", width="stretch"):
             projects.SKILL_MAP_PATH.unlink(missing_ok=True)
+            st.rerun()
+    with st.container(border=True):
+        st.markdown("##### 检索同义词")
+        st.caption("生成项目描述时按字面找相关文件：JD、职责说明里写「留存」，文件里写的是「retention」就对不上。"
+                   "这里一行一组，用逗号分隔；JD / 职责说明 / 目标岗位里出现一组里的任何一个词，就会把这组其他的词一起拿去找。"
+                   f"保存在 {projects.SYNONYMS_PATH}")
+        syn_df = pd.DataFrame({"group": [", ".join(g) for g in projects.load_synonyms()]})
+        edited_syn = st.data_editor(
+            syn_df, num_rows="dynamic", hide_index=True, width="stretch", key="synonym_map",
+            column_config={"group": st.column_config.TextColumn("同义词（逗号分隔，至少两个）", required=True)})
+        y1, y2, _ = st.columns([1, 1, 3])
+        if y1.button("保存", type="primary", width="stretch", key="save_synonyms"):
+            projects.save_synonyms([projects.parse_synonym_line(x) for x in edited_syn["group"].dropna()])
+            st.toast("已保存")
+            st.rerun()
+        if y2.button("恢复默认", width="stretch", key="reset_synonyms"):
+            projects.SYNONYMS_PATH.unlink(missing_ok=True)
             st.rerun()

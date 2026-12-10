@@ -1,8 +1,10 @@
 """生成项目描述时「不超出文件范围」：检索（RAG）+ 引用来源 + 核对。
 
 1. 检索：勾选的文件太多时，不再按文件大小截断，而是按和目标岗位 / JD / 职责说明的相关程度挑。
-   先用文件路径、技能、说明做粗排（不用读文件，很快），再读排在前面的文件内容、切成片段做精排。
+   先用文件路径、技能、说明做粗排（不用读文件，很快），再读排在前面的文件全文、按结构切成片段做精排
+   （代码按函数、SQL 按语句、notebook 按单元格、文档按段落，projects.file_chunks）。
    打分用 BM25（中文按相邻两字切词，英文按单词），纯本地计算，不调模型、不花钱。
+   查询先按同义词表扩展（留存 ↔ retention、看板 ↔ dashboard…），中英文、不同说法也能对上。
 2. 引用：交给模型的每个文件都编号 [F1] [F2]…，用户的职责说明是 [N]；要求每条经历、核心优势、技能都标来源。
 3. 核对：代码先查（没标来源、来源编号不存在、技能词在材料里找不到、数字在材料里找不到），
    再让模型逐条核对一遍有没有依据；没依据的默认不放进要保存的内容里。
@@ -23,7 +25,8 @@ OK, WEAK, BAD = "有依据", "有夸大", "没依据"
 SOFT = "字面没找到"  # 代码检查用：只是提示，最后以模型核对为准
 ICON = {OK: "✅", WEAK: "🟡", BAD: "❌"}
 
-_WORD = re.compile(r"[a-z][a-z0-9+#.]*|\d+(?:\.\d+)?%?")
+_WORD = re.compile(r"[a-z][a-z0-9+#]*|\d+(?:\.\d+)?%?")   # 点、下划线都断开：ss.ttest_ind → ss / ttest / ind
+_CAMEL = re.compile(r"([a-z])([A-Z])")
 _CJK = re.compile(r"[一-龥]+")
 
 
@@ -31,7 +34,7 @@ _CJK = re.compile(r"[一-龥]+")
 
 def tokenize(text: str) -> list[str]:
     """英文 / 数字按词，中文按相邻两个字（单字的词保留单字）"""
-    text = (text or "").lower()
+    text = _CAMEL.sub(r"\1 \2", text or "").lower()   # cohortRetention → cohort retention
     out = [w for w in _WORD.findall(text) if len(w) >= 2]
     for run in _CJK.findall(text):
         out += [run] if len(run) == 1 else [run[i:i + 2] for i in range(len(run) - 1)]
@@ -71,13 +74,35 @@ def _chunks(text: str, size: int = 260) -> list[str]:
     return out
 
 
+_ASCII_TERM = re.compile(r"^[\x00-\x7f]+$")
+
+
+def expand_query(query: str, synonyms: list[list[str]] | None, source: str | None = None) -> tuple[str, list[str]]:
+    """source（默认就是 query）里出现了同义词组里的任何一个词，就把这组其他的词加进查询。
+    返回 (扩展后的查询, 加进去的词)"""
+    low = (source if source is not None else query or "").lower()
+    added = []
+    for group in synonyms or []:
+        terms = [t.strip() for t in group if t and t.strip()]
+        hit = any((re.search(rf"(?<![a-z0-9]){re.escape(t.lower())}(?![a-z0-9])", low) if _ASCII_TERM.match(t)
+                   else t.lower() in low) for t in terms)
+        if hit:
+            added += [t for t in terms if t.lower() not in low and t not in added]
+    return (query + "\n" + " ".join(added) if added else query), added
+
+
 def select_materials(root: Path, files: pd.DataFrame, query: str, summarize, budget: int = 12_000,
-                     max_read: int = 80) -> tuple[list[dict], dict]:
+                     max_read: int = 80, chunker=None, synonyms: list[list[str]] | None = None,
+                     expand_from: str | None = None) -> tuple[list[dict], dict]:
     """按相关程度挑交给模型的材料。返回 (materials, 用量)；materials 每项：
     {id, path, folder, skill, note, snippets: [片段], score}，没读内容的文件 snippets 为空（只给文件名）。
-    summarize(path, n) 是读文件摘要的函数（projects.summarize_file，带缓存）。"""
+    summarize(path, n) 是读文件摘要的函数（projects.summarize_file，带缓存），作为这个文件的概览片段；
+    chunker(path) 读全文切片段（projects.file_chunks），不给就只用摘要。synonyms 是同义词组，用来扩展查询；
+    expand_from 是只拿来找同义词的那部分（岗位、JD、职责说明），不给就用整个 query。
+    固定的岗位写法说明不该参与：它什么词都提一遍，会把所有同义词组都拉进来、冲淡真正的查询。"""
     files = files.copy().reset_index(drop=True)
     files["note"] = files["note"].fillna("").astype(str).str.strip() if "note" in files else ""
+    query, expanded = expand_query(query, synonyms, expand_from)
     q = tokenize(query)
 
     # 粗排：路径 + 技能 + 用户说明，不读文件
@@ -99,9 +124,11 @@ def select_materials(root: Path, files: pd.DataFrame, query: str, summarize, bud
             break
         if not r["readable"]:
             continue
-        body = summarize(root / r["path"], per_file)
         read += 1
+        body = summarize(root / r["path"], 300 if chunker else per_file)   # 概览：导入、函数名、表头…
         for c in _chunks(body):
+            pool.append((i, c))
+        for c in chunker(root / r["path"]) if chunker else []:           # 全文片段
             pool.append((i, c))
     chunk_scores = bm25([tokenize(f"{files.at[i, 'path']} {c}") for i, c in pool], q)
     top_c = max(chunk_scores, default=0) or 1
@@ -131,7 +158,7 @@ def select_materials(root: Path, files: pd.DataFrame, query: str, summarize, bud
                           "skill": r["skill"] or r["ext"], "note": r["note"], "snippets": picked.get(i, []),
                           "score": round(float(r["score"]), 3)})
     usage = {"files": len(files), "summarized": len(picked), "read": read, "listed": len(materials),
-             "omitted": len(files) - len(materials)}
+             "omitted": len(files) - len(materials), "chunks": len(pool), "expanded": expanded}
     return materials, usage
 
 
