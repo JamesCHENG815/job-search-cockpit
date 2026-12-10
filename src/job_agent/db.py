@@ -8,10 +8,18 @@ from pathlib import Path
 
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parents[2]
-DATA_DIR = ROOT / "data"
-DB_PATH = Path(os.getenv("JOB_AGENT_DB") or DATA_DIR / "jobs.db")
-RESUME_DIR = Path(os.getenv("JOB_AGENT_RESUME_DIR") or ROOT / "resumes")  # 测试时也可以指向临时文件夹
+from . import paths
+
+ROOT = paths.ROOT
+
+
+def db_path() -> Path:
+    """当前用户的数据库（本机模式 data/jobs.db，测试时 JOB_AGENT_DB 可指到别处；多用户模式每人一个）"""
+    return paths.user_file("jobs.db", "JOB_AGENT_DB")
+
+
+def resume_dir() -> Path:
+    return paths.resume_dir()
 
 STATUSES = ["待投递", "已投递", "流程中", "Offer", "未通过", "放弃"]
 
@@ -195,8 +203,9 @@ def _now() -> str:
 
 
 def connect() -> sqlite3.Connection:
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    path = db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
@@ -414,8 +423,8 @@ def save_work(rows: list[dict]) -> None:
 def resume_versions() -> list[str]:
     """resumes/ 文件夹里的简历文件名 + 记录里用过的版本名"""
     names: set[str] = set()
-    if RESUME_DIR.exists():
-        names |= {p.name for p in RESUME_DIR.iterdir()
+    if resume_dir().exists():
+        names |= {p.name for p in resume_dir().iterdir()
                   if p.suffix.lower() in {".pdf", ".docx", ".doc", ".md"}}
     with connect() as conn:
         rows = conn.execute("SELECT DISTINCT resume_version FROM applications WHERE resume_version != ''")

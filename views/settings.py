@@ -4,7 +4,7 @@ import html
 import pandas as pd
 import streamlit as st
 
-from job_agent import llm, ui
+from job_agent import llm, paths, ui
 
 ui.setup()
 ui.page_header("⚙️ 模型设置", "选一家模型服务，对话 / 看图 / 录音转写 / 向量四项能力可以分别设置；保存后马上生效")
@@ -26,7 +26,7 @@ def masked(key: str) -> str:
 
 def seed_from_settings() -> None:
     """第一次打开（或保存后）：控件的值取当前 .env"""
-    ss["ms_provider"] = s["provider"] if s["provider"] in llm.PRESETS else "custom"
+    ss["ms_provider"] = s["provider"] if s["provider"] in llm.presets() else "custom"
     ss["ms_base_url"] = s["base_url"]
     ss["ms_model"] = s["model"]
     ss["ms_key"] = ""
@@ -76,7 +76,7 @@ with st.container(border=True):
 # ---------- 修改 ----------
 with st.container(border=True):
     st.markdown("##### 🔧 选择模型服务")
-    st.segmented_control("服务", list(llm.PRESETS), format_func=lambda k: llm.PRESETS[k]["label"],
+    st.segmented_control("服务", list(llm.presets()), format_func=lambda k: llm.PRESETS[k]["label"],
                          key="ms_provider", on_change=apply_preset, label_visibility="collapsed")
     provider = ss.get("ms_provider") or "custom"
     p = llm.PRESETS[provider]
@@ -115,12 +115,17 @@ with st.container(border=True):
         values = {"LLM_PROVIDER": provider, "LLM_BASE_URL": ss["ms_base_url"], "LLM_MODEL": ss["ms_model"]}
         for cap, (_, env, _, _, _) in CAPS.items():
             values[env] = ss[f"ms_{cap}"].strip() if ss[f"ms_{cap}_on"] else llm.OFF
-        llm.save_settings(values, ss["ms_key"])  # Key 没重填就不动原来的
+        try:
+            llm.save_settings(values, ss["ms_key"])  # Key 没重填就不动原来的
+        except RuntimeError as e:
+            st.error(str(e))
+            st.stop()
         ss["ms_reseed"] = True
         ss.pop("ms_checks", None)
         st.toast("已保存，马上生效；建议点下面的「检测全部」确认一下")
         st.rerun()
-    st.caption(f"保存到 `{llm.ENV_PATH}`（只改模型相关的几行）。")
+    st.caption("保存在你自己的账号下，API Key 加密存储。" if paths.MULTIUSER else
+               f"保存到 `{paths.env_path()}`（只改模型相关的几行）。")
 
 # ---------- 检测 ----------
 with st.container(border=True):

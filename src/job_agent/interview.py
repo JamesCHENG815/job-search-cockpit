@@ -8,7 +8,9 @@ import re
 from . import db, llm
 
 # 本地人设文件：和数据库放在同一个文件夹（默认 data/，测试时跟着 JOB_AGENT_DB 走），data/*.json 不进 git
-PERSONA_PATH = db.DB_PATH.parent / "interview_personas.json"
+def persona_path():
+    """本地面试逻辑文件：和数据库放在同一个目录（多用户模式下就是各人自己的目录）"""
+    return db.db_path().parent / "interview_personas.json"
 
 END_MARK = "【面试结束】"
 
@@ -117,17 +119,17 @@ BUILTIN_PERSONAS = [
 # ---------- 人设读写 ----------
 
 def load_local() -> list[dict]:
-    if PERSONA_PATH.exists():
+    if persona_path().exists():
         try:
-            return [p for p in json.loads(PERSONA_PATH.read_text("utf-8")) if p.get("name")]
+            return [p for p in json.loads(persona_path().read_text("utf-8")) if p.get("name")]
         except (ValueError, OSError):
             pass
     return []
 
 
 def save_local(items: list[dict]) -> None:
-    PERSONA_PATH.parent.mkdir(parents=True, exist_ok=True)
-    PERSONA_PATH.write_text(json.dumps(items, ensure_ascii=False, indent=2), "utf-8")
+    persona_path().parent.mkdir(parents=True, exist_ok=True)
+    persona_path().write_text(json.dumps(items, ensure_ascii=False, indent=2), "utf-8")
 
 
 def all_personas() -> list[dict]:

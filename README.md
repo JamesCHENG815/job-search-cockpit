@@ -76,6 +76,10 @@ src/job_agent/ui.py   页面共用的样式和组件
 .streamlit/config.toml  界面主题
 src/job_agent/db.py   数据库（SQLite）
 src/job_agent/llm.py  大模型调用（云端 API / Ollama 统一接口）
+src/job_agent/paths.py  数据放在哪：本机模式用 data/；多用户模式（JOB_AGENT_MULTIUSER=1）每人一个目录
+src/job_agent/auth.py  多用户模式的账号（注册、登录、锁定、改密码、注销）
+views/login.py / views/account.py  登录注册页、账号与数据页（导出 / 删除）
+Dockerfile / docker-compose.yml / DEPLOY.md  上线部署（见 DEPLOY.md）
 src/job_agent/agent.py  求职助手（概览页）：工具定义（查投递 / 面试 / 待跟进 / JD 匹配 / 用量，新增改投递、记改面试、打开页面）、调用循环（最多 8 步）、写操作先确认
 src/job_agent/agent_ui.py  求职助手的对话卡片
 src/job_agent/usage.py  用量记录（llm_usage 表）、单价和预算（data/model_prices.json，测试时 JOB_AGENT_PRICES 指向临时文件）

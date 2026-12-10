@@ -10,7 +10,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from . import db, grounding, jd_match, llm, projects, resume_docx, ui
+from . import db, grounding, jd_match, llm, paths, projects, resume_docx, ui
 
 ss = st.session_state
 ROLES = list(projects.ROLE_GUIDE)
@@ -45,6 +45,19 @@ def pick_folder():
         return
     if out:
         ss["proj_folder"] = str(Path(out))
+
+
+def upload_and_scan():
+    """多用户模式：上传的 zip 解压到自己的目录，再扫描"""
+    up = ss.get("zipproj_upload")
+    if not up:
+        return
+    try:
+        ss["proj_folder"] = str(projects.extract_zip(up.getvalue(), up.name))
+    except Exception as e:  # noqa: BLE001
+        ss["scan_error"] = f"解压失败：{e}"
+        return
+    do_scan()
 
 
 def do_scan():
@@ -717,13 +730,22 @@ def render_assemble():
 
 def render_generate():
     with st.container(border=True):
-        st.markdown("##### 1. 选择项目文件夹")
-        c1, c2, c3 = st.columns([6, 1.2, 1.2], vertical_alignment="bottom")
-        c1.text_input("文件夹路径", key="proj_folder", placeholder=r"例：D:\工作归档\某项目",
-                      help="可以直接粘贴资源管理器地址栏里的路径。路径只在本次使用，不会写进代码。")
-        c2.button("📁 浏览…", on_click=pick_folder, width="stretch")
-        c3.button("扫描", type="primary", on_click=do_scan, width="stretch",
-                  disabled=not ss.get("proj_folder", "").strip())
+        if paths.MULTIUSER:
+            st.markdown("##### 1. 上传项目文件")
+            c1, c2 = st.columns([6, 1.2], vertical_alignment="bottom")
+            c1.file_uploader("把项目文件夹压缩成 zip 上传", type=["zip"], key="zipproj_upload",
+                             help="右键文件夹 → 压缩。只打包你做的交付物就行，最多 5000 个文件、解压后 500 MB。"
+                                  "上传的文件只保存在你的账号下，可在「账号与数据」里删除")
+            c2.button("上传并扫描", type="primary", on_click=upload_and_scan, width="stretch",
+                      disabled=not ss.get("zipproj_upload"))
+        else:
+            st.markdown("##### 1. 选择项目文件夹")
+            c1, c2, c3 = st.columns([6, 1.2, 1.2], vertical_alignment="bottom")
+            c1.text_input("文件夹路径", key="proj_folder", placeholder=r"例：D:\工作归档\某项目",
+                          help="可以直接粘贴资源管理器地址栏里的路径。路径只在本次使用，不会写进代码。")
+            c2.button("📁 浏览…", on_click=pick_folder, width="stretch")
+            c3.button("扫描", type="primary", on_click=do_scan, width="stretch",
+                      disabled=not ss.get("proj_folder", "").strip())
         for k in ("pick_error", "scan_error"):
             if ss.get(k):
                 st.error(ss.pop(k))
@@ -859,7 +881,7 @@ def render_generate():
 def render_skill_map():
     with st.container(border=True):
         st.markdown("##### 文件后缀对应的技能")
-        st.caption(f"扫描时按这张表推断技能，可以增删改，保存在 {projects.SKILL_MAP_PATH}（改完重新扫描生效）")
+        st.caption(f"扫描时按这张表推断技能，可以增删改，保存在 {projects.skill_map_path()}（改完重新扫描生效）")
         smap = projects.load_skill_map()
         map_df = pd.DataFrame({"ext": list(smap), "skill": list(smap.values())})
         edited_map = st.data_editor(
@@ -872,13 +894,13 @@ def render_skill_map():
             st.toast("已保存")
             st.rerun()
         if k2.button("恢复默认", width="stretch"):
-            projects.SKILL_MAP_PATH.unlink(missing_ok=True)
+            projects.skill_map_path().unlink(missing_ok=True)
             st.rerun()
     with st.container(border=True):
         st.markdown("##### 检索同义词")
         st.caption("生成项目描述时按字面找相关文件：JD、职责说明里写「留存」，文件里写的是「retention」就对不上。"
                    "这里一行一组，用逗号分隔；JD / 职责说明 / 目标岗位里出现一组里的任何一个词，就会把这组其他的词一起拿去找。"
-                   f"保存在 {projects.SYNONYMS_PATH}")
+                   f"保存在 {projects.synonyms_path()}")
         syn_df = pd.DataFrame({"group": [", ".join(g) for g in projects.load_synonyms()]})
         edited_syn = st.data_editor(
             syn_df, num_rows="dynamic", hide_index=True, width="stretch", key="synonym_map",
@@ -889,5 +911,5 @@ def render_skill_map():
             st.toast("已保存")
             st.rerun()
         if y2.button("恢复默认", width="stretch", key="reset_synonyms"):
-            projects.SYNONYMS_PATH.unlink(missing_ok=True)
+            projects.synonyms_path().unlink(missing_ok=True)
             st.rerun()

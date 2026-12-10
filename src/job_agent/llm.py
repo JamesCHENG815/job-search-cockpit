@@ -1,26 +1,29 @@
-"""大模型调用层：云端 API（DeepSeek / 通义千问）和本地 Ollama 都走 OpenAI 兼容接口，
-改 .env 里的 LLM_PROVIDER 就能切换。"""
+"""大模型调用层：云端 API（DeepSeek / 通义千问）和本地 Ollama 都走 OpenAI 兼容接口。
+
+模型配置存在 paths.env_path()：本机模式是项目根目录的 .env，多用户模式每人一个 model.env。
+配置每次现读成 dict，不写进进程的环境变量（多用户时进程是共用的，写进去会串到别人那里）。
+多用户模式下：Key 用 JOB_AGENT_SECRET 加密存；接口地址不允许指向内网 / 本机（防止借服务器访问内部服务）。"""
 from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 import re
+import socket
 import sqlite3
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import urlparse
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 from openai import OpenAI
 
-from . import usage
-from .db import DATA_DIR, ROOT
-
-ENV_PATH = Path(os.getenv("JOB_AGENT_ENV") or ROOT / ".env")  # 测试时可指向临时文件
+from . import paths, usage
 
 OFF = "none"  # 某项能力填这个 = 不用（关掉看图 / 录音转写 / 向量）
 
@@ -41,36 +44,78 @@ PRESETS = {
 ENV_KEYS = ["LLM_PROVIDER", "LLM_BASE_URL", "LLM_MODEL", "LLM_VISION_MODEL", "LLM_ASR_MODEL", "LLM_EMBED_MODEL"]
 
 
+def presets() -> dict:
+    """页面上能选的预设：多用户模式不给 Ollama（服务器上的 localhost 不是用户自己的电脑）"""
+    return {k: v for k, v in PRESETS.items() if not (paths.MULTIUSER and k == "ollama")}
+
+
+# ---------- 读写配置 ----------
+
+_ENC = "enc:"
+
+
+def _fernet():
+    secret = os.getenv("JOB_AGENT_SECRET", "").strip()
+    if not secret:
+        raise RuntimeError("服务器没有配置 JOB_AGENT_SECRET，不能保存 API Key（见 DEPLOY.md）")
+    from cryptography.fernet import Fernet
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest()))
+
+
+def _encrypt(v: str) -> str:
+    return _ENC + _fernet().encrypt(v.encode()).decode() if paths.MULTIUSER and v else v
+
+
+def _decrypt(v: str) -> str:
+    if not v.startswith(_ENC):
+        return v
+    try:
+        return _fernet().decrypt(v[len(_ENC):].encode()).decode()
+    except Exception:  # noqa: BLE001  密钥换了 / 数据坏了：当作没填，让用户重填
+        return ""
+
+
+def _cfg() -> dict:
+    """当前用户的配置。本机模式：.env 里的值优先，没写的再看系统环境变量（和以前 load_dotenv 一样）；
+    多用户模式只看自己的 model.env"""
+    path = paths.env_path()
+    file = {k: (v or "") for k, v in dotenv_values(path).items()} if path.exists() else {}
+    base = {} if paths.MULTIUSER else {k: v for k, v in os.environ.items() if k.startswith("LLM_")}
+    return {k: v.strip() for k, v in (base | file).items()}
+
+
 def key_env(provider: str) -> str:
     """每家服务的 Key 分开存（LLM_API_KEY_QWEN …）：换服务时不会把上一家的 Key 发给下一家"""
     return f"LLM_API_KEY_{re.sub(r'[^A-Z0-9]', '_', provider.upper())}"
 
 
+def _key(cfg: dict, provider: str, current: str) -> str:
+    own = _decrypt(cfg.get(key_env(provider), ""))
+    # 旧版 .env 只有一个 LLM_API_KEY：只算当时那家服务的
+    return own or (cfg.get("LLM_API_KEY", "") if provider == current else "")
+
+
 def saved_key(provider: str) -> str:
-    """这家服务存过的 Key。旧版 .env 只有一个 LLM_API_KEY：只算当前服务的"""
-    load_dotenv(ENV_PATH, override=True)
-    own = os.getenv(key_env(provider), "").strip()
-    current = os.getenv("LLM_PROVIDER", "deepseek").strip().lower()
-    return own or (os.getenv("LLM_API_KEY", "").strip() if provider == current else "")
+    cfg = _cfg()
+    return _key(cfg, provider, cfg.get("LLM_PROVIDER", "deepseek").lower())
 
 
 def settings() -> dict:
     """当前模型配置。每项能力单独一个模型：vision_model 留空 = 用对话模型；asr_model / embed_model 为空 = 不用"""
-    load_dotenv(ENV_PATH, override=True)  # 每次重新读，改了 .env 不用重启
-    provider = os.getenv("LLM_PROVIDER", "deepseek").strip().lower()
+    cfg = _cfg()
+    provider = (cfg.get("LLM_PROVIDER") or ("qwen" if paths.MULTIUSER else "deepseek")).lower()
     preset = PRESETS.get(provider, {})
 
     def pick(env: str, key: str) -> str:
-        v = os.getenv(env, "").strip() or preset.get(key, "")
+        v = cfg.get(env, "") or preset.get(key, "")
         return "" if v.lower() == OFF else v
 
-    vision_raw = os.getenv("LLM_VISION_MODEL", "").strip() or preset.get("vision", "")
+    vision_raw = cfg.get("LLM_VISION_MODEL", "") or preset.get("vision", "")
     return {
         "provider": provider,
-        "base_url": os.getenv("LLM_BASE_URL", "").strip() or preset.get("base_url", ""),
-        "model": os.getenv("LLM_MODEL", "").strip() or preset.get("model", ""),
-        "api_key": os.getenv(key_env(provider), "").strip() or os.getenv("LLM_API_KEY", "").strip()
-        or ("ollama" if provider == "ollama" else ""),
+        "base_url": cfg.get("LLM_BASE_URL", "") or preset.get("base_url", ""),
+        "model": cfg.get("LLM_MODEL", "") or preset.get("model", ""),
+        "api_key": _key(cfg, provider, provider) or ("ollama" if provider == "ollama" else ""),
         # 识别截图用的模型；留空就用对话模型（qwen3.7-plus 能看图），none = 关掉
         "vision_model": "" if vision_raw.lower() == OFF else vision_raw,
         "vision_on": vision_raw.lower() != OFF,
@@ -88,26 +133,50 @@ def capabilities() -> dict:
             "asr": bool(s["asr_model"]), "embed": bool(s["embed_model"])}
 
 
+def check_base_url(url: str) -> None:
+    """多用户模式：接口地址必须是 https 的公网地址。不然用户可以让服务器去请求内网 / 本机的服务"""
+    if not paths.MULTIUSER:
+        return
+    u = urlparse(url or "")
+    if u.scheme != "https" or not u.hostname:
+        raise RuntimeError("接口地址要以 https:// 开头")
+    try:
+        addrs = {ai[4][0] for ai in socket.getaddrinfo(u.hostname, u.port or 443)}
+    except OSError:
+        raise RuntimeError(f"解析不了接口地址：{u.hostname}") from None
+    for a in addrs:
+        ip = ipaddress.ip_address(a.split("%")[0])
+        if not ip.is_global:
+            raise RuntimeError("接口地址不能指向内网、本机或保留地址")
+
+
 def save_settings(values: dict, api_key: str = "") -> None:
-    """把模型设置写回 .env（只改 ENV_KEYS 和 Key 那几行，其余不动）。api_key 非空 = 存成这家服务的 Key。
-    旧版的 LLM_API_KEY 先挪到原来那家服务名下再删掉，之后换服务不会误用"""
+    """把模型设置写回配置文件（只改 ENV_KEYS 和 Key 那几行，其余不动）。api_key 非空 = 存成这家服务的 Key
+    （多用户模式加密存）。旧版的 LLM_API_KEY 先挪到原来那家服务名下再删掉，之后换服务不会误用"""
     from dotenv import set_key, unset_key
-    ENV_PATH.parent.mkdir(parents=True, exist_ok=True)
-    ENV_PATH.touch(exist_ok=True)
-    load_dotenv(ENV_PATH, override=True)
-    old_provider = os.getenv("LLM_PROVIDER", "deepseek").strip().lower()
-    legacy = os.getenv("LLM_API_KEY", "").strip()
-    if legacy:
-        if not os.getenv(key_env(old_provider), "").strip():
-            set_key(str(ENV_PATH), key_env(old_provider), legacy, quote_mode="never")
-        unset_key(str(ENV_PATH), "LLM_API_KEY")
-    os.environ.pop("LLM_API_KEY", None)  # load_dotenv 只会设、不会删：进程里的旧值也要清掉
+    path = paths.env_path()
+    if values.get("LLM_BASE_URL"):
+        check_base_url(values["LLM_BASE_URL"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch(exist_ok=True)
+    cfg = _cfg()
+    old_provider = cfg.get("LLM_PROVIDER", "deepseek").lower()
+    legacy = cfg.get("LLM_API_KEY", "")
+    if legacy and dotenv_values(path).get("LLM_API_KEY"):
+        if not cfg.get(key_env(old_provider)):
+            set_key(str(path), key_env(old_provider), _encrypt(legacy), quote_mode="never")
+        unset_key(str(path), "LLM_API_KEY")
     for k, v in values.items():
         if k in ENV_KEYS and v is not None:
-            set_key(str(ENV_PATH), k, str(v).strip(), quote_mode="never")
+            set_key(str(path), k, str(v).strip(), quote_mode="never")
     if api_key.strip():
-        set_key(str(ENV_PATH), key_env(values.get("LLM_PROVIDER") or old_provider), api_key.strip(),
+        set_key(str(path), key_env(values.get("LLM_PROVIDER") or old_provider), _encrypt(api_key.strip()),
                 quote_mode="never")
+
+
+def _client(s: dict, **kw) -> OpenAI:
+    check_base_url(s["base_url"])
+    return OpenAI(base_url=s["base_url"], api_key=s["api_key"], **kw)
 
 
 # ---------- 用量标签 ----------
@@ -143,7 +212,7 @@ def chat(messages: list[dict], temperature: float = 0.3, *, vision: bool = False
         if s["vision_model"]:
             model = s["vision_model"]
     extra = {"enable_thinking": False} if (not thinking and s["provider"] == "qwen") else None
-    client = OpenAI(base_url=s["base_url"], api_key=s["api_key"], timeout=120)
+    client = _client(s, timeout=120)
     label, kind = task or _task.get(), kind or ("vision" if vision else "chat")
     t0 = time.time()
     try:
@@ -165,7 +234,7 @@ def chat_tools(messages: list[dict], tools: list[dict], *, task: str = "", think
     if not s["api_key"]:
         raise RuntimeError("没有配置 API Key：去「模型设置」填写")
     extra = {"enable_thinking": thinking} if s["provider"] == "qwen" else None
-    client = OpenAI(base_url=s["base_url"], api_key=s["api_key"], timeout=120)
+    client = _client(s, timeout=120)
     label = task or _task.get()
     t0 = time.time()
     try:
@@ -194,13 +263,14 @@ def transcribe(audio: bytes, mime: str = "audio/mpeg", task: str = "录音复盘
 
 EMBED_DIMS = 512          # 够用，向量小、缓存也小
 EMBED_BATCH = 10          # 百炼一次最多 10 条
-EMBED_CACHE = Path(os.getenv("JOB_AGENT_EMBED_CACHE") or DATA_DIR / "embeddings.db")  # 测试时可指向临时文件
-_embed_down_until = 0.0   # 调用失败后 5 分钟内不再试：页面每次刷新都会检索，网络不通时别每次都卡住
+
+_embed_down_until: dict[str, float] = {}   # 按用户分开： 调用失败后 5 分钟内不再试：页面每次刷新都会检索，网络不通时别每次都卡住
 
 
 def _embed_cache() -> sqlite3.Connection:
-    EMBED_CACHE.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(EMBED_CACHE)
+    path = paths.user_file("embeddings.db", "JOB_AGENT_EMBED_CACHE")  # 每个用户自己的缓存；本机测试可指向临时文件
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
     conn.execute("CREATE TABLE IF NOT EXISTS vec (key TEXT PRIMARY KEY, v BLOB)")
     return conn
 
@@ -226,9 +296,9 @@ def embed(texts: list[str]) -> list[list[float]]:
             out |= {k: np.frombuffer(v, dtype=np.float32).tolist() for k, v in rows}
         todo = list(dict.fromkeys((k, t) for k, t in zip(keys, texts) if k not in out))
         if todo:
-            if time.time() < _embed_down_until:
+            if time.time() < _embed_down_until.get(paths.current_user(), 0.0):
                 raise RuntimeError("向量接口刚才调用失败，5 分钟内先只用关键词检索")
-            client = OpenAI(base_url=s["base_url"], api_key=s["api_key"], timeout=20, max_retries=1)
+            client = _client(s, timeout=20, max_retries=1)
             extra = {"dimensions": EMBED_DIMS} if s["provider"] == "qwen" else {}
 
             def run(batch):
@@ -244,7 +314,7 @@ def embed(texts: list[str]) -> list[list[float]]:
                 with ThreadPoolExecutor(max_workers=4) as pool:
                     results = list(pool.map(run, batches))
             except Exception as e:
-                _embed_down_until = time.time() + 300
+                _embed_down_until[paths.current_user()] = time.time() + 300
                 usage.record(label, "embed", s["provider"], model, ok=False, ms=int((time.time() - t0) * 1000),
                              error=str(e))
                 raise
@@ -360,7 +430,7 @@ def check(cap: str) -> dict:
             transcribe(_test_audio(), "audio/wav", task=label)
             res = ("ok", "接口可用")
         elif cap == "embed":
-            _embed_down_until = 0.0
+            _embed_down_until.pop(paths.current_user(), None)
             v = embed([f"检测向量接口 {time.time()}"])[0]  # 带时间戳，不会命中缓存
             res = ("ok", f"{len(v)} 维向量")
         else:

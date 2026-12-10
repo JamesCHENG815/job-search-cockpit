@@ -1,0 +1,10 @@
+# docker compose up -d --build   （先按 DEPLOY.md 准备好 deploy.env）
+services:
+  job-agent:
+    build: .
+    restart: unless-stopped
+    env_file: deploy.env          # JOB_AGENT_SECRET、注册方式、邀请码；不要提交到 git
+    volumes:
+      - ./deploy-data:/data       # 所有用户的数据都在这里，记得备份
+    ports:
+      - "127.0.0.1:8501:8501"     # 只给本机的反向代理（Caddy / Nginx）用，由它加 HTTPS 对外

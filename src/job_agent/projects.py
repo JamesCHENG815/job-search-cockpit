@@ -13,7 +13,7 @@ from pathlib import Path
 import pandas as pd
 
 from . import grounding, llm
-from .db import DATA_DIR, RESUME_DIR
+from . import paths
 
 # ---------- 后缀 → 技能（可在界面里改，改动存到 data/skill_map.json） ----------
 
@@ -27,7 +27,8 @@ DEFAULT_SKILL_MAP = {
     ".yaml": "配置/部署", ".yml": "配置/部署", ".json": "JSON 数据/配置",
     ".prompt": "Prompt 工程", ".jsonl": "数据集/评测集",
 }
-SKILL_MAP_PATH = DATA_DIR / "skill_map.json"
+def skill_map_path() -> Path:
+    return paths.user_file("skill_map.json")
 
 TEXT_EXTS = {".py", ".sql", ".md", ".txt", ".r", ".rmd", ".js", ".ts", ".java", ".go", ".sh",
              ".yaml", ".yml", ".prompt", ".json", ".jsonl"}
@@ -40,23 +41,23 @@ MAX_SUMMARY_MB = 10  # 超过这个大小的 Excel / PDF / Word 等不读内容�
 
 def load_skill_map() -> dict[str, str]:
     m = dict(DEFAULT_SKILL_MAP)
-    if SKILL_MAP_PATH.exists():
+    if skill_map_path().exists():
         try:
-            m = {k.lower(): v for k, v in json.loads(SKILL_MAP_PATH.read_text("utf-8")).items()}
+            m = {k.lower(): v for k, v in json.loads(skill_map_path().read_text("utf-8")).items()}
         except (ValueError, OSError):
             pass
     return m
 
 
 def save_skill_map(m: dict[str, str]) -> None:
-    SKILL_MAP_PATH.parent.mkdir(parents=True, exist_ok=True)
+    skill_map_path().parent.mkdir(parents=True, exist_ok=True)
     clean = {}
     for k, v in m.items():
         k = str(k or "").strip().lower()
         v = str(v or "").strip()
         if k and v:
             clean[k if k.startswith(".") else "." + k] = v
-    SKILL_MAP_PATH.write_text(json.dumps(clean, ensure_ascii=False, indent=2), "utf-8")
+    skill_map_path().write_text(json.dumps(clean, ensure_ascii=False, indent=2), "utf-8")
 
 
 # ---------- 检索同义词（可在界面里改，存到 data/synonyms.json） ----------
@@ -89,13 +90,15 @@ DEFAULT_SYNONYMS = [
     ["爬虫", "crawler", "scrapy", "采集", "requests"],
     ["自动化", "automation", "定时任务", "调度", "airflow"],
 ]
-SYNONYMS_PATH = Path(os.getenv("JOB_AGENT_SYNONYMS") or DATA_DIR / "synonyms.json")  # 测试时可指向临时文件
+def synonyms_path() -> Path:
+    """同义词表（每个用户自己的）；本机测试时 JOB_AGENT_SYNONYMS 可指向临时文件"""
+    return paths.user_file("synonyms.json", "JOB_AGENT_SYNONYMS")
 
 
 def load_synonyms() -> list[list[str]]:
-    if SYNONYMS_PATH.exists():
+    if synonyms_path().exists():
         try:
-            data = json.loads(SYNONYMS_PATH.read_text("utf-8"))
+            data = json.loads(synonyms_path().read_text("utf-8"))
             return [[str(t) for t in g if str(t).strip()] for g in data if isinstance(g, list)]
         except (ValueError, OSError):
             pass
@@ -108,16 +111,78 @@ def parse_synonym_line(line: str) -> list[str]:
 
 
 def save_synonyms(groups: list[list[str]]) -> None:
-    SYNONYMS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    synonyms_path().parent.mkdir(parents=True, exist_ok=True)
     clean = [g for g in ([t.strip() for t in grp if t and t.strip()] for grp in groups) if len(g) >= 2]
-    SYNONYMS_PATH.write_text(json.dumps(clean, ensure_ascii=False, indent=1), "utf-8")
+    synonyms_path().write_text(json.dumps(clean, ensure_ascii=False, indent=1), "utf-8")
+
+
+# ---------- 上传项目（多用户模式：服务器上不能按路径读文件，改成上传 zip） ----------
+
+MAX_ZIP_FILES = 5000
+MAX_UNZIPPED = 500 * 1024 * 1024  # 解压后最多 500 MB
+KEEP_UPLOADS = 3                  # 每人只留最近 3 个上传的项目，省磁盘
+
+
+def check_root(folder: str | Path) -> Path:
+    """多用户模式下只允许读自己上传目录里的东西（防止输入服务器上的路径去读别的文件）"""
+    root = Path(folder).expanduser()
+    if paths.MULTIUSER:
+        base = paths.upload_dir().resolve()
+        if not root.resolve().is_relative_to(base):
+            raise PermissionError("只能扫描自己上传的项目")
+    return root
+
+
+def _zip_name(info) -> str:
+    """Windows 自带压缩生成的 zip 文件名是 GBK 编码、却没标 UTF-8：按 GBK 再解一次"""
+    if info.flag_bits & 0x800:
+        return info.filename
+    try:
+        return info.filename.encode("cp437").decode("gbk")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return info.filename
+
+
+def extract_zip(data: bytes, name: str) -> Path:
+    """把上传的项目 zip 解压到自己的上传目录，返回项目文件夹。挡住路径穿越（../）、链接、压缩炸弹"""
+    import io
+    import shutil
+    import stat
+    import zipfile
+    base = paths.upload_dir()
+    base.mkdir(parents=True, exist_ok=True)
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise ValueError("不是有效的 zip 文件") from None
+    infos = [i for i in zf.infolist() if not i.is_dir()]
+    if len(infos) > MAX_ZIP_FILES:
+        raise ValueError(f"文件太多（{len(infos)} 个），最多 {MAX_ZIP_FILES} 个")
+    if sum(i.file_size for i in infos) > MAX_UNZIPPED:
+        raise ValueError("解压后超过 500 MB，请只打包需要的文件")
+    for old in sorted((d for d in base.iterdir() if d.is_dir()), key=lambda d: d.stat().st_mtime)[:-(KEEP_UPLOADS - 1) or None]:
+        shutil.rmtree(old, ignore_errors=True)
+    dest = (base / f"{safe_name(Path(name).stem) or '项目'}_{datetime.now():%m%d%H%M%S}").resolve()
+    dest.mkdir()
+    for i in infos:
+        if stat.S_ISLNK(i.external_attr >> 16):
+            continue
+        target = (dest / _zip_name(i)).resolve()
+        if not target.is_relative_to(dest):
+            continue  # ../ 或绝对路径
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with zf.open(i) as src, open(target, "wb") as out:
+            shutil.copyfileobj(src, out)
+    # 只有一个顶层文件夹时（常见：右键压缩整个文件夹），直接用它当项目根目录
+    kids = list(dest.iterdir())
+    return kids[0] if len(kids) == 1 and kids[0].is_dir() else dest
 
 
 # ---------- 扫描 ----------
 
 def scan(folder: str | Path, skill_map: dict[str, str] | None = None) -> pd.DataFrame:
     """列出文件夹里的交付物文件（跳过隐藏文件、临时文件、.git 等）"""
-    root = Path(folder).expanduser()
+    root = check_root(folder)
     if not root.is_dir():
         raise FileNotFoundError(f"找不到文件夹：{root}")
     skill_map = skill_map or load_skill_map()
@@ -537,7 +602,7 @@ def build_prompt(folder: str | Path, files: pd.DataFrame, role: str, company: st
                  budget: int = 12_000, period: str = "", jd: str = "") -> tuple[str, dict]:
     """files 是用户确认过的文件（带 note 列）。jd 非空就按这份 JD 定制，否则写通用版。
     返回 (prompt, 用量信息)；用量里的 materials 是交给模型的带编号材料，核对时要用。"""
-    root = Path(folder)
+    root = check_root(folder)
     st_ = stats(files)
     with llm.task("生成项目描述·检索向量"):
         materials, usage = grounding.select_materials(
@@ -680,6 +745,6 @@ def old_projects() -> list[dict]:
 
 def list_versions() -> list[Path]:
     """以前存成 resumes/*.md 的简历版本（只读展示，不再新建）"""
-    if not RESUME_DIR.exists():
+    if not paths.resume_dir().exists():
         return []
-    return sorted(RESUME_DIR.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
+    return sorted(paths.resume_dir().glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True)

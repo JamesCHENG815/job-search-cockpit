@@ -15,9 +15,11 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import db
+from . import db, paths
 
-PRICES_PATH = Path(os.getenv("JOB_AGENT_PRICES") or db.DATA_DIR / "model_prices.json")  # 测试时可指向临时文件
+def prices_path() -> Path:
+    """单价和预算（每个用户自己的）；本机测试时 JOB_AGENT_PRICES 可指向临时文件"""
+    return paths.user_file("model_prices.json", "JOB_AGENT_PRICES")
 
 # 单价：元 / 百万 tokens（input / output），录音转写按秒（per_second，元 / 秒）
 # qwen3.7-plus 取百炼 0~256K 档的标价；其余是估计值，请按控制台价格核对后在页面上改
@@ -71,9 +73,9 @@ def load(since: str = "") -> pd.DataFrame:
 
 def load_config() -> dict:
     cfg = {"prices": dict(DEFAULT_PRICES), "budget_month": DEFAULT_CONFIG["budget_month"]}
-    if PRICES_PATH.exists():
+    if prices_path().exists():
         try:
-            saved = json.loads(PRICES_PATH.read_text(encoding="utf-8"))
+            saved = json.loads(prices_path().read_text(encoding="utf-8"))
             cfg["prices"] = saved.get("prices") or cfg["prices"]
             cfg["budget_month"] = float(saved.get("budget_month", cfg["budget_month"]))
         except (ValueError, OSError):
@@ -82,8 +84,8 @@ def load_config() -> dict:
 
 
 def save_config(prices: dict, budget_month: float) -> None:
-    PRICES_PATH.parent.mkdir(parents=True, exist_ok=True)
-    PRICES_PATH.write_text(json.dumps({"prices": prices, "budget_month": budget_month}, ensure_ascii=False,
+    prices_path().parent.mkdir(parents=True, exist_ok=True)
+    prices_path().write_text(json.dumps({"prices": prices, "budget_month": budget_month}, ensure_ascii=False,
                                       indent=2), encoding="utf-8")
 
 
