@@ -76,6 +76,8 @@ src/job_agent/ui.py   页面共用的样式和组件
 .streamlit/config.toml  界面主题
 src/job_agent/db.py   数据库（SQLite）
 src/job_agent/llm.py  大模型调用（云端 API / Ollama 统一接口）
+src/job_agent/agent.py  求职助手（概览页）：工具定义（查投递 / 面试 / 待跟进 / JD 匹配 / 用量，新增改投递、记改面试、打开页面）、调用循环（最多 8 步）、写操作先确认
+src/job_agent/agent_ui.py  求职助手的对话卡片
 src/job_agent/usage.py  用量记录（llm_usage 表）、单价和预算（data/model_prices.json，测试时 JOB_AGENT_PRICES 指向临时文件）
 src/job_agent/resume_ui.py  「简历」分组四个页面的界面逻辑（页面文件只调这里的 render_*）
 src/job_agent/projects.py  项目文件夹扫描、技能推断、简历生成

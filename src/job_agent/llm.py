@@ -158,6 +158,27 @@ def chat(messages: list[dict], temperature: float = 0.3, *, vision: bool = False
     return re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
 
 
+def chat_tools(messages: list[dict], tools: list[dict], *, task: str = "", thinking: bool = False,
+               temperature: float = 0.2):
+    """带工具调用的一轮对话（求职助手用）：返回模型的 message（content + tool_calls），由调用方执行工具再接着问"""
+    s = settings()
+    if not s["api_key"]:
+        raise RuntimeError("没有配置 API Key：去「模型设置」填写")
+    extra = {"enable_thinking": thinking} if s["provider"] == "qwen" else None
+    client = OpenAI(base_url=s["base_url"], api_key=s["api_key"], timeout=120)
+    label = task or _task.get()
+    t0 = time.time()
+    try:
+        resp = client.chat.completions.create(model=s["model"], messages=messages, tools=tools,
+                                              temperature=temperature, extra_body=extra)
+    except Exception as e:
+        usage.record(label, "chat", s["provider"], s["model"], ok=False, ms=int((time.time() - t0) * 1000),
+                     error=str(e))
+        raise
+    usage.record(label, "chat", s["provider"], s["model"], resp.usage, ms=int((time.time() - t0) * 1000))
+    return resp.choices[0].message
+
+
 def transcribe(audio: bytes, mime: str = "audio/mpeg", task: str = "录音复盘·转写") -> str:
     """一段音频（≤ 5 分钟、≤ 10 MB）转文字，用 LLM_ASR_MODEL（默认 qwen3-asr-flash）"""
     asr = settings()["asr_model"]

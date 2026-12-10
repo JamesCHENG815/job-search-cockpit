@@ -7,7 +7,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from job_agent import db, ui
+from job_agent import agent_ui, db, ui
 
 ui.setup()
 data = ui.load()
@@ -18,6 +18,8 @@ ui.page_header(
     f"{ui.greeting()} 👋",
     f"{ui.today_str(today)}　今天沟通 {t['沟通公司']} 家、投递 {t['投递简历']} 份，"
     f"未来 7 天有 {len(upcoming)} 场面试")
+
+agent_ui.render()  # 求职助手：放在最上面，没有投递记录时也能用它新增
 
 if df.empty:
     with st.container(border=True):
