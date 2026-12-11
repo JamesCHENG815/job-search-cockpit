@@ -10,5 +10,5 @@
         fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>
   <path d="M11 23h18" stroke="#fff" stroke-width="2"/>
   <text x="48" y="29" font-family="PingFang SC, Microsoft YaHei UI, Microsoft YaHei, sans-serif"
-        font-size="19" font-weight="700" fill="#6366F1">求职 Agent</text>
+        font-size="19" font-weight="700" fill="#6366F1">求职驾驶舱</text>
 </svg>

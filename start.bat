@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-title 求职 Agent
+title 求职驾驶舱
 
 where uv >nul 2>nul
 if errorlevel 1 (

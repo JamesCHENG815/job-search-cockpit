@@ -33,7 +33,7 @@ with st.container(border=True):
                     z.write(f, rel.as_posix())
         ss["acct_zip"] = buf.getvalue()
     if ss.get("acct_zip"):
-        st.download_button("⬇️ 下载 zip", ss["acct_zip"], file_name=f"求职Agent数据_{datetime.now():%Y%m%d}.zip",
+        st.download_button("⬇️ 下载 zip", ss["acct_zip"], file_name=f"求职驾驶舱数据_{datetime.now():%Y%m%d}.zip",
                            mime="application/zip", key="acct_dl")
 
 with st.container(border=True):

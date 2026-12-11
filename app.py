@@ -1,4 +1,4 @@
-"""求职 Agent 入口：uv run streamlit run app.py"""
+"""求职驾驶舱 入口：uv run streamlit run app.py"""
 import sys
 from pathlib import Path
 
@@ -9,7 +9,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from job_agent import paths, resume_ui  # noqa: E402  （src 加进 sys.path 之后才能导入）
 
-st.set_page_config(page_title="求职 Agent", page_icon="💼", layout="wide")
+st.set_page_config(page_title="求职驾驶舱", page_icon="💼", layout="wide")
 st.logo(str(ROOT / "assets" / "logo.svg"), size="large")
 
 # 多用户模式：没登录只能看到登录页

@@ -4,7 +4,7 @@ import streamlit as st
 from job_agent import auth, paths, ui
 
 ui.setup()
-ui.page_header("💼 求职 Agent", "管理投递、生成简历、练习面试。登录后数据只有你自己能看到")
+ui.page_header("💼 求职驾驶舱", "管理投递、生成简历、练习面试。登录后数据只有你自己能看到")
 
 PRIVACY = paths.ROOT / "PRIVACY.md"
 

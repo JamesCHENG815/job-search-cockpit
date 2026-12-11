@@ -1,7 +1,7 @@
 [project]
 name = "job-agent"
 version = "0.1.0"
-description = "求职 Agent：投递追踪、项目文件夹生成简历、AI 模拟面试"
+description = "求职驾驶舱：投递追踪、项目文件夹生成简历、AI 模拟面试"
 requires-python = ">=3.10"
 dependencies = [
     "streamlit>=1.50",
