@@ -4,9 +4,11 @@
 
 ## 目标方向
 
-面向两类岗位做求职辅助，新功能（简历写法、JD 匹配、模拟面试题型）都按这两个方向区分：
+通用的求职 agent，任何岗位都能用：目标岗位由用户自己填，简历写法、JD 匹配、模拟面试考点都按岗位和 JD 来（其他岗位走通用写法 `projects.GENERIC_GUIDE`、通用面试官 `interview.GENERIC_PERSONA`）。新功能不要写死岗位。
 
-- **数据分析师**：SQL、Python（pandas）、Excel / BI（Tableau、Power BI）、指标体系、A/B 实验、业务分析与汇报
+特色是**数据分析师**，这个方向的写法和题型专门调过；AI 应用工程师也有专门的面试题型：
+
+- **数据分析师（特色）**：SQL、Python（pandas）、Excel / BI（Tableau、Power BI）、指标体系、A/B 实验、业务分析与汇报
 - **AI 应用工程师**：大模型 API 调用、Prompt 工程、RAG、Agent / 工具调用、效果评测、把模型能力做成可用的产品或服务
 
 ## 运行
@@ -90,7 +92,7 @@ data/                 数据库（不进 git）
 
 ## 已完成：AI 模拟面试 / 面试录音复盘（views/mock_*.py、views/recordings.py + interview.py、recording.py）
 
-- 界面上不出现任何具体公司名，也不让用户选人设：只要求上传 JD 和简历。面试逻辑由 `interview.default_persona()` 自动定（岗位像 AI 应用工程师 → 内置 AI 逻辑；否则用本地 `data/interview_personas.json` 里的数据分析逻辑，没有就用内置的外企营销集团数据分析）。本地逻辑文件里也不要写具体公司名
+- 界面上不出现任何具体公司名，也不让用户选人设：只要求上传 JD 和简历。面试逻辑由 `interview.default_persona()` 按岗位自动定（`role_kind()`：本地逻辑的目标岗位名出现在岗位名里就优先用它；像 AI 应用工程师 → 内置 AI 逻辑；像数据分析 → 本地 `data/interview_personas.json` 里的数据分析逻辑，没有就用内置的通用数据分析；其他岗位 → 通用岗位面试官，考点从 JD 提炼）。本地逻辑文件里也不要写具体公司名
 - 上传 JD：截图走 `llm.extract_jd_images()`，PDF/Word/文本先 `interview.file_text()` 再 `llm.extract_jd()`（`read_jd_upload()`）；简历本地转文本。JD 和简历都有才能开始
 - 面试官的公司身份 = JD 里的公司（`system_prompt(..., target_company)`）；人设只是「面试逻辑参照」，prompt 要求不说出参照里的公司名
 - 面试录音：`recording.split_audio()` 用 ffmpeg 转 16k 单声道 mp3、4 分钟一段（qwen3-asr-flash 一次最多 5 分钟 / 10 MB），逐段 `llm.transcribe()`；也可以传 .txt/.srt/.docx 文字稿。先存转写稿再分析，分析失败可以「重新分析」。`analyze()` 一次调用（开思考）返回问答、环节顺序、关注点、追问方式、logic（给下次用的逻辑）和表现评分（和模拟面试评分同一格式，`interview.render_result` 直接渲染）
