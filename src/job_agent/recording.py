@@ -96,7 +96,7 @@ rewrites 给 2-3 个，挑答得最差或最关键的题。"""
 def analyze(transcript: str, company: str = "", position: str = "", stage: str = "", jd: str = "",
             persona: dict | None = None) -> dict:
     persona = persona or interview.default_persona(jd, position)
-    scoring = interview.clean_scoring(persona.get("scoring") or []) or interview.BUILTIN_PERSONAS[0]["scoring"]
+    scoring = interview.clean_scoring(persona.get("scoring") or []) or interview.GENERIC_PERSONA["scoring"]
     dims = "\n".join(f"- {d['name']}（权重 {d['weight']:g}）：{d['desc']}" for d in scoring)
     prompt = ANALYZE_PROMPT.format(company=company or "（未填）", position=position or "（未填）",
                                    stage=stage or "面试", jd=(jd or "（无）")[:4000], dims=dims,

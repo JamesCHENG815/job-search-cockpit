@@ -815,7 +815,7 @@ def render_generate():
         with st.container(border=True):
             st.markdown("##### 3. 目标岗位和你的职责")
             g1, g2 = st.columns([1, 2], gap="medium")
-            role = g1.text_input("目标岗位", key="proj_role", placeholder="例：数据分析师 / AI 应用工程师 / 商业分析",
+            role = g1.text_input("目标岗位", key="proj_role", placeholder="任何岗位都行，例：产品经理 / 用户运营 / 数据分析师",
                                  help="自己填。选了 JD 而这里还空着，会自动填上 JD 里的岗位名。"
                                       "项目库按这里的岗位名分组保存").strip()
             thinking = g1.checkbox("深度思考（更慢、更费 token）", value=False)

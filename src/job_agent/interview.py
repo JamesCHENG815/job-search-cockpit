@@ -109,6 +109,32 @@ BUILTIN_PERSONAS = [
             {"name": "表达与动机", "weight": 10, "desc": "表达清晰、动机可信"},
         ],
     },
+    {
+        "name": "通用 · 岗位面试官",
+        "target_role": "通用",
+        "company": "JD 里这家公司招这个岗位的团队（业务和团队情况以 JD 为准，JD 没写的不要编）。",
+        "interviewer": "这个岗位的直属上级（业务面），关心候选人能不能尽快独立把这份工作做好。",
+        "focus": ("先从 JD 的岗位职责和任职要求里提炼 4-6 项最核心的能力（专业技能 / 工具 / 方法 / 业务知识），逐项考察；\n"
+                  "再看：过往经历和成果是否真实、可迁移；遇到问题的分析和解决思路；沟通协作、推动事情的能力；求职动机。"),
+        "structure": ("1. 开场：面试官自我介绍，请候选人做 2 分钟自我介绍\n"
+                      "2. 简历深挖：挑一段和 JD 最相关的经历，问清背景、个人职责、做法、结果数字\n"
+                      "3. 专业能力（一）：围绕 JD 里最重要的一项要求出题（概念、做法或现场小题）\n"
+                      "4. 专业能力（二）：围绕 JD 里第二重要的要求出题\n"
+                      "5. 情景题：这个岗位日常会遇到的一个典型问题，请候选人说怎么处理\n"
+                      "6. 沟通协作：跨部门推动、意见冲突、资源不够时怎么办（要具体例子）\n"
+                      "7. 行为题：为什么离开上一家 / 为什么想来、职业规划\n"
+                      "8. 请候选人反问，然后结束"),
+        "followup": ("回答没有数字、说的是「我们」没讲自己做了什么、只讲概念没讲具体做法时必须追问；"
+                     "每个主问题最多追问 2 次，候选人明确说不会就换下一题。"),
+        "extra": "",
+        "scoring": [
+            {"name": "专业能力", "weight": 30, "desc": "JD 核心要求对应的技能、工具、方法掌握程度"},
+            {"name": "经历与成果", "weight": 20, "desc": "过往经历是否真实、具体、和岗位相关，有没有可量化的结果"},
+            {"name": "解决问题思路", "weight": 20, "desc": "情景题里拆解问题、权衡取舍、落地的思路"},
+            {"name": "沟通与协作", "weight": 15, "desc": "表达是否结构化，跨部门推动和处理分歧的能力"},
+            {"name": "动机与匹配度", "weight": 15, "desc": "为什么来、规划是否可信，和岗位是否匹配"},
+        ],
+    },
 ]
 
 
@@ -151,13 +177,44 @@ def delete_local(name: str) -> None:
 AI_WORDS = ("AI 应用", "AI应用", "大模型", "LLM", "Agent", "RAG", "算法工程", "Prompt")
 
 
+GENERIC_PERSONA = next(p for p in BUILTIN_PERSONAS if p["target_role"] == "通用")
+DA_WORDS = ("数据分析", "分析师", "商业分析", "经营分析", "策略分析", "数据运营", "数据科学", "BI", "Data Analyst",
+            "Business Analyst", "Analytics")
+
+
+def _has(words, text: str) -> bool:
+    t = (text or "").lower()
+    return any(w.lower() in t for w in words)
+
+
+def role_kind(jd: str = "", position: str = "") -> str:
+    """岗位方向：ai / data / other。先看岗位名，岗位名没填再看 JD 开头"""
+    text = position or (jd or "")[:300]
+    if _has(AI_WORDS, text) and not _has(("数据分析",), position):
+        return "ai"
+    if _has(DA_WORDS, text):
+        return "data"
+    return "other"
+
+
 def default_persona(jd: str = "", position: str = "") -> dict:
-    """不用用户选：岗位像 AI 应用工程师就用 AI 面试逻辑；否则用本地保存的面试逻辑，没有就用内置的通用数据分析"""
-    text = f"{position}\n{(jd or '')[:800]}"
-    if any(w.lower() in text.lower() for w in AI_WORDS) and "数据分析" not in position:
-        return next(p for p in BUILTIN_PERSONAS if p["target_role"] == "AI 应用工程师")
-    local = [p for p in load_local() if p.get("target_role", "数据分析师") == "数据分析师"]
-    return local[0] if local else BUILTIN_PERSONAS[0]
+    """不用用户选，按岗位自动定面试逻辑：
+    1. 本地保存的面试逻辑里，目标岗位名出现在这次岗位名里的（如「产品经理」）优先；
+    2. AI 应用类 → 内置 AI 面试官；数据分析类 → 本地的数据分析逻辑，没有就用内置的通用数据分析；
+    3. 其他岗位 → 通用岗位面试官（考点从 JD 里提炼）"""
+    local = load_local()
+    if position:
+        own = [p for p in local if p.get("target_role") and p["target_role"] in position]
+        if own:
+            return own[0]
+    kind = role_kind(jd, position)
+    by_role = {p["target_role"]: p for p in BUILTIN_PERSONAS}
+    if kind == "ai":
+        return by_role["AI 应用工程师"]
+    if kind == "data":
+        da = [p for p in local if p.get("target_role", "数据分析师") == "数据分析师"]
+        return da[0] if da else BUILTIN_PERSONAS[0]
+    return GENERIC_PERSONA
 
 
 def clean_scoring(rows: list[dict]) -> list[dict]:
@@ -225,7 +282,7 @@ def system_prompt(persona: dict, jd: str, resume: str, position: str = "", targe
         target=target_company or "JD 里的这家公司（JD 没写公司名就说「我们公司」）",
         company=persona.get("company") or "（未填写）",
         interviewer=persona.get("interviewer") or "业务面面试官",
-        position=position or persona.get("target_role") or "（见 JD）",
+        position=position or (persona.get("target_role") if persona.get("target_role") != "通用" else "") or "（见 JD）",
         focus=persona.get("focus") or "（未填写）",
         structure="\n".join(steps) or "（未填写）",
         structure_title=("## 参考题型（真实面试录音里的流程优先；录音没问到、但 JD 要求的考点，从这里挑 2-3 个补进去）"
@@ -306,7 +363,7 @@ rewrites 给 2-3 个，挑答得最差或最关键的题。"""
 
 
 def evaluate(persona: dict, messages: list[dict], jd: str = "", thinking: bool = True) -> dict:
-    scoring = clean_scoring(persona.get("scoring") or []) or BUILTIN_PERSONAS[0]["scoring"]
+    scoring = clean_scoring(persona.get("scoring") or []) or GENERIC_PERSONA["scoring"]
     dims = "\n".join(f"- {d['name']}（权重 {d['weight']:g}）：{d['desc']}" for d in scoring)
     prompt = EVAL_PROMPT.format(company=persona.get("company", ""), interviewer=persona.get("interviewer", ""),
                                 focus=persona.get("focus", ""), dims=dims, jd=(jd or "（无）")[:4000],
