@@ -9,6 +9,8 @@
 以「_」开头的键只给页面显示用，发给模型前会去掉。"""
 from __future__ import annotations
 
+import re
+
 import json
 from datetime import date, datetime, timedelta
 
@@ -37,7 +39,24 @@ SYSTEM = """你是求职助手，帮用户管理求职：投递记录、面试�
 - 一次只改用户明确要求的内容。日期用 YYYY-MM-DD，时间用 YYYY-MM-DD HH:MM；「明天」「下周三」按今天换算。
 - 状态只能是：{statuses}。面试环节只能是：{stages}。
 - 用户想去做的事要在别的页面完成（生成简历、开始模拟面试…）时，调 open_page 给出入口。
-- 回答用简体中文，简洁，先给结论；列表不超过 10 条，多了说总数。提到投递时带上公司和岗位，不要对用户说 id、app_id 这类内部编号，也不用讲自己下一步要调什么工具。"""
+- 回答用简体中文，简洁，先给结论；列表不超过 10 条，多了说总数。提到投递时带上公司和岗位。工具结果里的 id、app_id、interview_id 是内部编号，只用来调工具，回复里一个都不要写（包括括号里的「id: 8」）；也不用讲自己下一步要调什么工具。"""
+
+
+# 模型偶尔还是会把内部编号写进回复（「找到了示例公司H的投递记录（id: 8）」），显示前用代码去掉
+_ID = r"(?:app_id|interview_id|app id|id|ID|Id|编号)"
+_ID_PATTERNS = [
+    re.compile(rf"\s*[（(]\s*(?:投递|面试)?\s*{_ID}\s*(?:是|为|[:：=])?\s*#?\d+\s*[）)]"),          # （id: 8）
+    re.compile(rf"[，,]?\s*(?:它的|其|的)?(?:投递|面试)?(?:记录)?\s*{_ID}\s*(?:是|为|[:：=])\s*#?\d+"),  # 的投递ID是8
+    re.compile(rf"\b{_ID}\s*[:：=]\s*#?\d+\s*[，,、]?\s*"),                                        # app_id=8，
+]
+
+
+def hide_ids(text: str) -> str:
+    for pat in _ID_PATTERNS:
+        text = pat.sub("", text or "")
+    text = re.sub(r"([（(])\s*[,，、]\s*", r"\1", text)   # 去掉后留下的「（, 」
+    text = re.sub(r"\s*[（(]\s*[）)]", "", text)           # 和空括号
+    return re.sub(r"(?m)^[ \t]*(?:[-*•]|\d+[.、])[ \t]*$\n?", "", text)  # 整条只剩编号的列表项
 
 
 def _fn(name: str, desc: str, props: dict, required: list[str] | None = None) -> dict:

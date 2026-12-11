@@ -9,7 +9,9 @@ EXAMPLES = ["这周有哪些面试？", "哪些投递该跟进了？", "我现�
 
 
 def _args_brief(args: dict) -> str:
-    s = "，".join(f"{k}={v}" for k, v in args.items() if v not in ("", None) and k != "jd_text")
+    # 内部编号（app_id、interview_id）不给用户看
+    s = "，".join(f"{k}={v}" for k, v in args.items()
+                 if v not in ("", None) and k != "jd_text" and not k.endswith("id"))
     return f"（{s[:60]}{'…' if len(s) > 60 else ''}）" if s else ""
 
 
@@ -29,7 +31,7 @@ def _render(state: dict) -> None:
                                      + (f"：{m['_link']['reason']}" if m["_link"]["reason"] else ""),
                                      icon=":material/arrow_forward:")
                 elif m.get("content"):
-                    st.markdown(m["content"])
+                    st.markdown(agent.hide_ids(m["content"]))
         block.clear()
 
     for m in state["messages"]:
