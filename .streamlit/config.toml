@@ -5,6 +5,7 @@ toolbarMode = "minimal"   # 去掉右上角的 Deploy 按钮
 
 [server]
 runOnSave = true          # 改了代码自动刷新
+address = "localhost"     # 只让本机访问（数据在本机，别让同一 Wi-Fi 下的人打开）；Docker 部署时命令行会改成 0.0.0.0
 
 [theme]
 font = "'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif"

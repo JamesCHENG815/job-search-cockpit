@@ -10,32 +10,52 @@
 | 📝 简历：生成项目描述（扫描项目文件夹）/ 项目库 / JD 匹配（推荐项目、匹配度）/ 组装简历导出 Word / 后缀 → 技能 | ✅ 可用 |
 | 🎤 面试：AI 模拟面试（上传 JD 和简历、多轮追问、按维度评分）/ 面试记录 / 面试录音复盘（分析表现、学习面试官的问法） | ✅ 可用 |
 
-## 第一次运行（Windows）
+## 下载和运行
 
-1. 安装 uv（已装过可跳过），在 PowerShell 里执行：
-   ```powershell
-   powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-   ```
-   装完关掉 PowerShell 再重新打开。
+所有数据（投递记录、简历、面试录音、API Key）都只存在你自己电脑上的项目文件夹里，不会上传到任何服务器；只有用到 AI 功能时，相关内容会发给你自己选的模型服务商。
 
-2. 进入项目、安装依赖：
-   ```powershell
-   cd D:\job-agent
-   uv sync
-   ```
+### 1. 下载
 
-3. 配置模型：把 `.env.example` 复制一份，命名为 `.env`，填写：
-   - 用 DeepSeek：`LLM_PROVIDER=deepseek`，`LLM_API_KEY=你的key`
-   - 用通义千问：`LLM_PROVIDER=qwen`，`LLM_API_KEY=你的key`
-   - 用本地 Ollama：`LLM_PROVIDER=ollama`，`LLM_MODEL=` 填 `ollama list` 里显示的模型名
+- 不会用 git：打开本仓库的 GitHub 页面，点绿色的 **Code → Download ZIP**，解压到一个路径里**没有空格**的文件夹，比如 `D:\job-agent`。
+- 会用 git：
+  ```powershell
+  git clone https://github.com/JamesCHENG815/Brillant_Future_StartFrom_Job.git job-agent
+  ```
 
-   不配置也能用投递追踪，只是「AI 识别 JD」功能用不了。
+### 2. 启动
 
-4. 启动：
-   ```powershell
-   uv run streamlit run app.py
-   ```
-   浏览器会自动打开 http://localhost:8501 。
+- **Windows**：双击文件夹里的 `start.bat`。
+- **macOS**：第一次在「终端」里进到这个文件夹执行 `chmod +x start.command`，以后双击 `start.command` 就行（如果提示「无法验证开发者」，右键 → 打开）。
+
+第一次会自动安装 uv（会顺带装好 Python，不需要自己装）和依赖，要几分钟；之后启动只要几秒。启动后浏览器会自动打开 http://localhost:8501 ，用完关掉那个黑色窗口即可。
+
+想用命令行也可以：装好 [uv](https://docs.astral.sh/uv/) 后在项目文件夹里执行 `uv sync`，再 `uv run streamlit run app.py`。
+
+### 3. 配置模型（用 AI 功能前）
+
+打开页面左侧 **设置 → 模型设置**，选一家服务、填上自己的 API Key，点保存，再点「检测全部」看哪些能力能用：
+
+- **通义千问（阿里云百炼，推荐）**：识别截图、录音转写、语义检索都能用。到 [百炼控制台](https://bailian.console.aliyun.com/) 申请 Key，新用户有免费额度。
+- **DeepSeek**：便宜，但不能看图、没有录音转写和向量。
+- **Ollama**：完全在本机跑、免费，需要先装 Ollama 和模型，电脑配置要够。
+
+Key 保存在项目文件夹的 `.env` 文件里，不要把这个文件发给别人。不配置模型也能用投递追踪、面试日程、概览这些不需要 AI 的功能。左侧「额度监控」能看每个功能花了多少钱。
+
+### 4. 可选：面试录音转写要装 ffmpeg
+
+只有「面试录音复盘」上传音频时需要（直接上传文字稿不用）：
+
+- Windows：`winget install Gyan.FFmpeg`，装完重新双击 `start.bat`
+- macOS：`brew install ffmpeg`
+
+### 更新到新版本
+
+- 下载 ZIP 的：重新下载解压，把旧文件夹里的 `data` 文件夹、`resumes` 文件夹和 `.env` 文件复制到新文件夹（这三样是你的数据和配置）。
+- 用 git 的：在项目文件夹里执行 `git pull`，再双击启动。
+
+### 备份
+
+定期把 `data`、`resumes` 两个文件夹和 `.env` 复制一份到别处。
 
 ## 用法
 
