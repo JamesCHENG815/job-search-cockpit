@@ -38,6 +38,7 @@ SYSTEM = """你是求职助手，帮用户管理求职：投递记录、面试�
   但公司、岗位、面试时间这类关键信息缺失或有歧义时，先问用户，不要猜。用户取消了就别再重复同一个操作，回一句「好的，没有执行」即可。
 - 一次只改用户明确要求的内容。日期用 YYYY-MM-DD，时间用 YYYY-MM-DD HH:MM；「明天」「下周三」按今天换算。
 - 状态只能是：{statuses}。面试环节只能是：{stages}。
+- 面试记录一轮一条：「约了二面」「HR 面约在周五」是新的一轮，用 add_interview 新记一场；只有同一轮改期、改形式、记结果才用 update_interview。
 - 用户想去做的事要在别的页面完成（生成简历、开始模拟面试…）时，调 open_page 给出入口。
 - 回答用简体中文，简洁，先给结论；列表不超过 10 条，多了说总数。提到投递时带上公司和岗位。工具结果里的 id、app_id、interview_id 是内部编号，只用来调工具，回复里一个都不要写（包括括号里的「id: 8」）；也不用讲自己下一步要调什么工具。"""
 
@@ -90,16 +91,21 @@ TOOLS = [
         {"app_id": _I, "status": {**_S, "enum": db.STATUSES}, "next_step": _S,
          "next_date": {**_S, "description": "YYYY-MM-DD；传空字符串表示清空"},
          "append_note": {**_S, "description": "追加到备注末尾的一句话（不会覆盖原备注）"}}, ["app_id"]),
-    _fn("add_interview", "给一条投递记一场约到的面试（需要用户确认）。会自动勾上该环节、状态改为流程中",
+    _fn("add_interview", "给一条投递记一场约到的面试（需要用户确认）。会自动勾上该环节、状态改为流程中。"
+        "约到了新的一轮（比如一面过了、约了二面）也用这个新记一场，不要去改上一轮的记录",
         {"app_id": _I, "stage": {**_S, "enum": list(db.STAGES.values())},
          "scheduled_at": {**_S, "description": "面试时间 YYYY-MM-DD HH:MM"},
          "mode": {**_S, "enum": db.INTERVIEW_MODES}, "location": {**_S, "description": "地址或会议链接"}},
         ["app_id", "stage", "scheduled_at"]),
-    _fn("update_interview", "修改已经记过的一场面试：改时间、形式、地点，或记结果（需要用户确认）。"
-        "改期用这个，不要新记一场；interview_id 从 upcoming_interviews 或 get_application 里拿",
-        {"interview_id": _I, "scheduled_at": {**_S, "description": "新的面试时间 YYYY-MM-DD HH:MM"},
+    _fn("update_interview", "修改已经记过的同一场面试：改时间、形式、地点，或记结果（需要用户确认）。"
+        "同一轮改期用这个，不要新记一场；换了一轮（一面 → 二面）不能用这个，要用 add_interview。"
+        "interview_id 从 upcoming_interviews 或 get_application 里拿",
+        {"interview_id": _I,
+         "stage": {**_S, "enum": list(db.STAGES.values()),
+                   "description": "用户说的是哪一轮面试，用来核对 interview_id 是不是那一场"},
+         "scheduled_at": {**_S, "description": "新的面试时间 YYYY-MM-DD HH:MM"},
          "mode": {**_S, "enum": db.INTERVIEW_MODES}, "location": _S,
-         "result": {**_S, "enum": db.INTERVIEW_RESULTS}}, ["interview_id"]),
+         "result": {**_S, "enum": db.INTERVIEW_RESULTS}}, ["interview_id", "stage"]),
     _fn("open_page", "给用户一个去某个页面的入口按钮（生成简历、模拟面试等要在对应页面完成）",
         {"page": {**_S, "enum": list(PAGES)}, "reason": {**_S, "description": "一句话说明去那里做什么"}}, ["page"]),
 ]
@@ -332,6 +338,14 @@ def _check_iv_update(a: dict) -> tuple[dict, dict]:
     if hit.empty:
         raise ToolError(f"没有 id={a.get('interview_id')} 的面试记录，先用 upcoming_interviews 或 get_application 查")
     iv, ch = hit.iloc[0].to_dict(), {}
+    # 用户说的是哪一轮要和这条记录对上：说「约了二面」却拿一面的记录来改时间，会把一面改掉
+    said = STAGE_BY_NAME.get(a.get("stage") or "") or (a.get("stage") if a.get("stage") in db.STAGES else None)
+    if not said:
+        raise ToolError(f"stage 要写用户说的是哪一轮，只能是 {list(db.STAGES.values())}")
+    if said != iv["stage"]:
+        have = db.STAGES.get(iv["stage"], iv["stage"])
+        raise ToolError(f"这条面试记录是{have}，用户说的是{db.STAGES[said]}：约到新的一轮要用 add_interview 新记一场，"
+                        f"不要改{have}的记录；如果用户确实是要改{have}，stage 传「{have}」")
     if a.get("scheduled_at"):
         try:
             ch["scheduled_at"] = datetime.strptime(a["scheduled_at"].strip()[:16], "%Y-%m-%d %H:%M").strftime(
