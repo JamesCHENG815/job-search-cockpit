@@ -251,7 +251,7 @@ def render_result(res: dict):
         render_jd_match(result.get("jd_match") or [], res.get("jd_label", ""))
         if result["questions"]:
             st.info("**建议补充这些信息，让描述更具体：**\n" + "\n".join(f"- {q}" for q in result["questions"]))
-        st.caption(f"目标岗位：{role}。「[待补充：…]」是需要你自己填的数字或细节。"
+        st.caption(f"目标岗位：{role}。每个项目按「背景 / 方案 / 价值」三段写；「[待补充：…]」是需要你自己填的数字或细节。"
                    "项目名和目标岗位都相同的，保存时会更新项目库里原来那条。")
         if checks:
             n_bad = sum(c["status"] == grounding.BAD for c in checks.values())

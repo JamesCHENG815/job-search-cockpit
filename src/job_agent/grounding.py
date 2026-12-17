@@ -250,11 +250,20 @@ def _material_blob(materials: dict[str, dict], ids: list[str], notes: str) -> st
 
 _PLACEHOLDER = re.compile(r"\[(?:待补充|X|如果做过)[^\]]*\]|［[^］]*］")
 _NUM = re.compile(r"\d+(?:\.\d+)?%?")
+_LABEL = re.compile(r"^[^\s：:\[\]［］]{1,8}[：:]\s*")
+
+
+def only_placeholder(text: str) -> bool:
+    """「价值：[待补充：……]」这种只有前缀和占位、没写任何事实的，不用核对"""
+    rest = _PLACEHOLDER.sub("", _LABEL.sub("", text.strip(), count=1))
+    return bool(_PLACEHOLDER.search(text)) and not re.sub(r"[\s，。；、,.;]", "", rest)
 
 
 def code_check(c: dict, materials: dict[str, dict], notes: str) -> tuple[str, str]:
     """不调模型的检查。返回 (状态, 原因)，状态为空表示没发现问题"""
     ids = c["src"]
+    if only_placeholder(c["text"]):
+        return "", ""
     if not ids:
         return BAD, "没标来源"
     bad = [i for i in ids if i != NOTE_ID and i not in materials]
@@ -278,10 +287,11 @@ def code_check(c: dict, materials: dict[str, dict], notes: str) -> tuple[str, st
 VERIFY_PROMPT = """你是严格的简历事实核对员。下面是候选人的材料（文件编号、路径、内容片段，以及候选人自己写的职责说明 [N]），
 和 AI 根据材料写出的简历内容。逐条判断每条内容有没有材料支撑：
 
-- 有依据：材料里能直接看出做过这件事、用过这个工具（文件名或内容里出现、或职责说明里写了）
+- 有依据：材料里能直接看出做过这件事、用过这个工具（文件名或内容里出现、或职责说明里写了）。职责说明是候选人自己确认的事实，标了 N 且职责说明里写了这件事就算有依据，不要求文件里再有证据
 - 有夸大：做过类似的事，但写得比材料大（比如材料只是参与、写成了主导；材料没有结果、写出了结果；用了材料里没有的工具名）
 - 没依据：材料里找不到
 
+经历开头的「背景：」「方案：」「价值：」这类前缀只是格式，不用核对；「价值」写出的结果、效果必须在材料里能看到，材料里没有结果却写了结果（包括「显著提升」这类没数字的说法）算有夸大。「[待补充：…]」是留给候选人填的占位，不算内容。
 只看材料，不要因为「这个岗位通常会做」就判有依据。给「有夸大 / 没依据」的写一句原因，并给出只用材料事实的改写（没法改就留空）。
 
 ## 候选人的职责说明 [N]
@@ -307,7 +317,7 @@ def verify(result: dict, materials: list[dict], notes: str, thinking: bool = Fal
         # SOFT：先记成有夸大，模型核对时由模型的判断决定（模型说有依据就算有依据）
         checks[c["key"]] = {"status": WEAK if st_ == SOFT else st_ or OK, "reason": why, "fix": "", "src": c["src"],
                             "kind": c["kind"], "text": c["text"], "soft": st_ == SOFT}
-    todo = [c for c in cs if checks[c["key"]]["status"] != BAD]
+    todo = [c for c in cs if checks[c["key"]]["status"] != BAD and not only_placeholder(c["text"])]
     if todo:
         listing = "\n".join(f"{c['key']}（{c['kind']}，标的来源：{'、'.join(c['src'])}）：{c['text']}" for c in todo)
         out = llm.chat([{"role": "user", "content": VERIFY_PROMPT.format(

@@ -535,7 +535,13 @@ GEN_PROMPT = """你是严谨的简历顾问。请根据「用户确认是自己�
    找不到依据的内容不要写——写了也会被核对出来删掉。技能只写材料里出现过的工具和方法。
 2. 职责范围以用户说明为准：用户说自己是执行者 / 只负责一部分，就写「参与」「负责其中 X 部分」，不要写成主导、牵头、带队。
 3. 不要编造数字。需要量化但材料里没有的，用「[待补充：xxx]」占位，让用户自己填。
-4. 每条经历用「动作 + 方法/工具 + 产出」的写法，一条一句，不超过 60 字。
+4. 每个项目按三段写，bullets 依次是：
+   - 背景（1 条）：要解决什么问题、为什么要做。只写材料或职责说明里看得出来的，看不出来就写「[待补充：项目要解决的问题]」。
+   - 方案（1-3 条）：怎么做的，用「动作 + 方法/工具 + 产出」的写法。第一条 label 写「方案」；
+     后面几条如果是在讲一个具体难点（如「幻觉控制」「性能优化」），label 写这个难点的 2-6 字短名，否则也写「方案」。
+   - 价值（1 条）：带来了什么结果或改变（效率、准确率、用户、业务决策……）。只写材料或职责说明里有的结果；
+     没有就写「[待补充：xxx]」占位（如「[待补充：上线后节省的时间 / 使用人数]」），不要用「显著提升」「大幅优化」这类空话凑。
+   每条一两句，不超过 80 字；text 里不要再写「背景：」这类前缀，前缀放在 part / label 里。
 5. 用简体中文。
 
 ## 目标岗位：{role}
@@ -562,7 +568,7 @@ GEN_PROMPT = """你是严谨的简历顾问。请根据「用户确认是自己�
 只输出一个 JSON，不要其他文字：
 {{"projects": [{{"name": "项目名（按内容概括，可按子文件夹/主题拆成 1-4 个项目）", "company": "公司，不确定留空",
   "period": "时间段，如 2024.03 - 2024.08：按用户填写的项目时间写，拆成多个项目时在这个范围内划分，看不出来就都用整段", "role": "在项目中的角色，按用户说明写",
-  "bullets": [{{"text": "一条经历", "src": ["F3", "N"]}}]}}],
+  "bullets": [{{"part": "背景", "text": "……", "src": ["N"]}}, {{"part": "方案", "label": "方案", "text": "……", "src": ["F3"]}}, {{"part": "价值", "text": "……", "src": ["N"]}}]}}],
  "strengths": [{{"text": "3-5 条核心优势，每条先给一个短标签再展开，如「SQL 取数与清洗：……」", "src": ["F1"]}}],
  "skills": [{{"name": "技能关键词", "src": ["F2"]}}],
  "questions": ["为了把简历写得更具体，还需要用户补充的信息，2-4 条"],
@@ -632,6 +638,23 @@ def _item(x, key: str = "text") -> tuple[str, list[str]]:
     return str(x), []
 
 
+PARTS = ("背景", "方案", "价值")
+
+
+def _part_bullet(b) -> tuple[str, list[str]]:
+    """三段式的一条：{"part": "背景/方案/价值", "label": 短名, "text", "src"} → (「背景：……」, src)。
+    模型已经在 text 里写了前缀、或没给 part 的，原样保留"""
+    text, src = _item(b)
+    text = text.strip()
+    if isinstance(b, dict) and text:
+        part = str(b.get("part") or "").strip()
+        label = str(b.get("label") or "").strip() if part == "方案" else ""
+        prefix = (label or part).strip("：: ")
+        if prefix and not re.match(r"^[^\s：:\[\]［］]{1,8}[：:]", text):
+            text = f"{prefix}：{text}"
+    return text, src
+
+
 def generate(prompt: str, thinking: bool = False) -> dict:
     out = llm.chat([{"role": "user", "content": prompt}], temperature=0.4, thinking=thinking,
                    task="生成项目描述·生成")
@@ -639,7 +662,7 @@ def generate(prompt: str, thinking: bool = False) -> dict:
     projects = []
     for p in data.get("projects") or []:
         if isinstance(p, dict):
-            bs = [_item(b) for b in p.get("bullets") or []]
+            bs = [_part_bullet(b) for b in p.get("bullets") or []]
             projects.append({k: str(p.get(k, "") or "") for k in ("name", "company", "period", "role")}
                             | {"bullets": [t for t, _ in bs if t], "bullet_src": [s_ for t, s_ in bs if t]})
     strengths = [_item(x) for x in data.get("strengths") or []]
