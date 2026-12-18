@@ -14,6 +14,7 @@
 | 📅 面试日程：记录面试时间、未来 7 天提醒 | ✅ 可用 |
 | 📝 简历：生成项目描述（扫描项目文件夹）/ 项目库 / JD 匹配（推荐项目、匹配度）/ 组装简历导出 Word / 后缀 → 技能 | ✅ 可用 |
 | 🎤 面试：AI 模拟面试（上传 JD 和简历、多轮追问、按维度评分）/ 面试记录 / 面试录音复盘（分析表现、学习面试官的问法） | ✅ 可用 |
+| ⚙️ 设置：模型设置（选服务、填 Key、逐项检测）/ 额度监控（每个功能花了多少 tokens 和钱、月预算） | ✅ 可用 |
 
 ## 下载和运行
 
@@ -101,6 +102,7 @@ views/usage.py        额度监控：每次调用 AI 的 tokens 和估算费用�
 src/job_agent/ui.py   页面共用的样式和组件
 .streamlit/config.toml  界面主题
 src/job_agent/db.py   数据库（SQLite）
+src/job_agent/excel_io.py  导入 Excel / CSV（猜列对应、识别状态写法、按公司 + 岗位去重）和导出
 src/job_agent/llm.py  大模型调用（云端 API / Ollama 统一接口）
 src/job_agent/paths.py  数据放在哪：本机模式用 data/；多用户模式（JOB_AGENT_MULTIUSER=1）每人一个目录
 src/job_agent/auth.py  多用户模式的账号（注册、登录、锁定、改密码、注销）
