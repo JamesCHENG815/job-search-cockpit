@@ -23,7 +23,8 @@ from urllib.parse import urlparse
 from dotenv import dotenv_values
 from openai import OpenAI
 
-from . import paths, usage
+from . import i18n, paths, usage
+from .i18n import t
 
 OFF = "none"  # 某项能力填这个 = 不用（关掉看图 / 录音转写 / 向量）
 
@@ -57,7 +58,7 @@ _ENC = "enc:"
 def _fernet():
     secret = os.getenv("JOB_AGENT_SECRET", "").strip()
     if not secret:
-        raise RuntimeError("服务器没有配置 JOB_AGENT_SECRET，不能保存 API Key（见 DEPLOY.md）")
+        raise RuntimeError(t("服务器没有配置 JOB_AGENT_SECRET，不能保存 API Key（见 DEPLOY.md）"))
     from cryptography.fernet import Fernet
     return Fernet(base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest()))
 
@@ -139,15 +140,15 @@ def check_base_url(url: str) -> None:
         return
     u = urlparse(url or "")
     if u.scheme != "https" or not u.hostname:
-        raise RuntimeError("接口地址要以 https:// 开头")
+        raise RuntimeError(t("接口地址要以 https:// 开头"))
     try:
         addrs = {ai[4][0] for ai in socket.getaddrinfo(u.hostname, u.port or 443)}
     except OSError:
-        raise RuntimeError(f"解析不了接口地址：{u.hostname}") from None
+        raise RuntimeError(t("解析不了接口地址：{host}", host=u.hostname)) from None
     for a in addrs:
         ip = ipaddress.ip_address(a.split("%")[0])
         if not ip.is_global:
-            raise RuntimeError("接口地址不能指向内网、本机或保留地址")
+            raise RuntimeError(t("接口地址不能指向内网、本机或保留地址"))
 
 
 def save_settings(values: dict, api_key: str = "") -> None:
@@ -194,21 +195,38 @@ def task(label: str):
         _task.reset(token)
 
 
+def with_lang_rule(messages: list[dict]) -> list[dict]:
+    """英文界面：把 i18n.output_rule() 加在 system 消息最后（没有 system 就加在最后一条消息），让模型用英文写给人看的内容"""
+    rule = i18n.output_rule()
+    if not rule or not messages:
+        return messages
+    msgs = [dict(m) for m in messages]
+    target = next((m for m in msgs if m["role"] == "system" and isinstance(m["content"], str)), msgs[-1])
+    if isinstance(target["content"], str):
+        target["content"] += rule
+    else:
+        target["content"] = [*target["content"], {"type": "text", "text": rule}]
+    return msgs
+
+
 def chat(messages: list[dict], temperature: float = 0.3, *, vision: bool = False, thinking: bool = True,
-         model: str | None = None, task: str = "", kind: str = "") -> str:
+         model: str | None = None, task: str = "", kind: str = "", lang_rule: bool = True) -> str:
     """vision=True 时用 LLM_VISION_MODEL（没填就用 LLM_MODEL）；
     thinking=False 关掉千问的思考模式，简单提取任务能省不少输出 token。
-    task：用在哪（「模块·用途」），记进用量表；不传就用外层 with llm.task(...) 的标签。"""
+    task：用在哪（「模块·用途」），记进用量表；不传就用外层 with llm.task(...) 的标签。
+    lang_rule：英文界面时让模型用英文回答（录音转写、连接检测不加）"""
     s = settings()
     if not s["api_key"]:
-        raise RuntimeError("没有配置 LLM_API_KEY，请在 .env 里填写（用 ollama 可以不填）")
+        raise RuntimeError(t("没有配置 LLM_API_KEY，请在 .env 里填写（用 ollama 可以不填）"))
     if not s["base_url"] or not s["model"]:
-        raise RuntimeError(f"未知的 LLM_PROVIDER={s['provider']}，请在 .env 里填 LLM_BASE_URL 和 LLM_MODEL")
+        raise RuntimeError(t("未知的 LLM_PROVIDER={p}，请在 .env 里填 LLM_BASE_URL 和 LLM_MODEL", p=s["provider"]))
     model = model or s["model"]
+    if lang_rule and kind != "asr":
+        messages = with_lang_rule(messages)
     if vision:
         if not s["vision_on"]:
-            raise RuntimeError("当前模型设置没有开「看图」，识别不了截图：去「模型设置」换成能看图的模型（如千问），"
-                               "或者直接粘贴 JD 文字")
+            raise RuntimeError(t("当前模型设置没有开「看图」，识别不了截图：去「模型设置」换成能看图的模型（如千问），"
+                                 "或者直接粘贴 JD 文字"))
         if s["vision_model"]:
             model = s["vision_model"]
     extra = {"enable_thinking": False} if (not thinking and s["provider"] == "qwen") else None
@@ -232,7 +250,8 @@ def chat_tools(messages: list[dict], tools: list[dict], *, task: str = "", think
     """带工具调用的一轮对话（求职助手用）：返回模型的 message（content + tool_calls），由调用方执行工具再接着问"""
     s = settings()
     if not s["api_key"]:
-        raise RuntimeError("没有配置 API Key：去「模型设置」填写")
+        raise RuntimeError(t("没有配置 API Key：去「模型设置」填写"))
+    messages = with_lang_rule(messages)
     extra = {"enable_thinking": thinking} if s["provider"] == "qwen" else None
     client = _client(s, timeout=120)
     label = task or _task.get()
@@ -252,8 +271,8 @@ def transcribe(audio: bytes, mime: str = "audio/mpeg", task: str = "录音复盘
     """一段音频（≤ 5 分钟、≤ 10 MB）转文字，用 LLM_ASR_MODEL（默认 qwen3-asr-flash）"""
     asr = settings()["asr_model"]
     if not asr:
-        raise RuntimeError("当前模型设置没有开「录音转写」：去「模型设置」换成千问（qwen3-asr-flash），"
-                           "或者直接上传转写好的文字稿")
+        raise RuntimeError(t("当前模型设置没有开「录音转写」：去「模型设置」换成千问（qwen3-asr-flash），"
+                             "或者直接上传转写好的文字稿"))
     data = f"data:{mime};base64,{base64.b64encode(audio).decode()}"
     content = [{"type": "input_audio", "input_audio": {"data": data}}]
     return chat([{"role": "user", "content": content}], temperature=0, model=asr, task=task, kind="asr")
@@ -283,9 +302,9 @@ def embed(texts: list[str]) -> list[list[float]]:
     s = settings()
     model = s["embed_model"]
     if not model:
-        raise RuntimeError(f"{s['provider']} 没有配置向量模型（模型设置里的「向量」）")
+        raise RuntimeError(t("{p} 没有配置向量模型（模型设置里的「向量」）", p=s["provider"]))
     if not s["api_key"]:
-        raise RuntimeError("没有配置 LLM_API_KEY")
+        raise RuntimeError(t("没有配置 LLM_API_KEY"))
     texts = [(t or " ")[:2000] for t in texts]
     keys = [hashlib.sha1(f"{model}|{EMBED_DIMS}|{t}".encode()).hexdigest() for t in texts]
     out: dict[str, list[float]] = {}
@@ -297,7 +316,7 @@ def embed(texts: list[str]) -> list[list[float]]:
         todo = list(dict.fromkeys((k, t) for k, t in zip(keys, texts) if k not in out))
         if todo:
             if time.time() < _embed_down_until.get(paths.current_user(), 0.0):
-                raise RuntimeError("向量接口刚才调用失败，5 分钟内先只用关键词检索")
+                raise RuntimeError(t("向量接口刚才调用失败，5 分钟内先只用关键词检索"))
             client = _client(s, timeout=20, max_retries=1)
             extra = {"dimensions": EMBED_DIMS} if s["provider"] == "qwen" else {}
 
@@ -335,7 +354,7 @@ def parse_json(text: str) -> dict:
     text = re.sub(r"```(?:json)?", "", text)
     m = re.search(r"\{.*\}", text, flags=re.S)
     if not m:
-        raise ValueError(f"模型没有返回 JSON：{text[:200]}")
+        raise ValueError(t("模型没有返回 JSON：{text}", text=text[:200]))
     return json.loads(m.group(0))
 
 
@@ -408,31 +427,34 @@ def check(cap: str) -> dict:
     model = {"vision": s["vision_model"] or s["model"], "asr": s["asr_model"], "embed": s["embed_model"]}.get(
         cap, s["model"])
     if cap in caps and not caps[cap]:
-        return {"status": "off", "msg": "没开", "model": "", "ms": 0}
+        return {"status": "off", "msg": t("没开"), "model": "", "ms": 0}
     t0 = time.time()
     label = f"模型设置·检测{CHECKS[cap]}"
     try:
         if cap == "chat":
-            out = chat([{"role": "user", "content": "只回复四个字：连接成功"}], temperature=0, thinking=False, task=label)
-            res = ("ok", f"回复：{out[:40]}") if out else ("warn", "能调用，但回复是空的")
+            out = chat([{"role": "user", "content": "只回复四个字：连接成功"}], temperature=0, thinking=False, task=label,
+                       lang_rule=False)
+            res = ("ok", t("回复：{text}", text=out[:40])) if out else ("warn", t("能调用，但回复是空的"))
         elif cap == "json":
             out = chat([{"role": "user", "content": '只输出这个 JSON，不要任何其他文字：{"ok": true, "n": 3}'}],
-                       temperature=0, thinking=False, task=label)
-            res = ("ok", "能按要求返回 JSON") if parse_json(out).get("n") == 3 else ("warn", f"JSON 内容不对：{out[:60]}")
+                       temperature=0, thinking=False, task=label, lang_rule=False)
+            res = (("ok", t("能按要求返回 JSON")) if parse_json(out).get("n") == 3
+                   else ("warn", t("JSON 内容不对：{text}", text=out[:60])))
         elif cap == "vision":
             b64 = base64.b64encode(_test_image()).decode()
             out = chat([{"role": "user", "content": [
                 {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
                 {"type": "text", "text": "这张图片是什么颜色？只回答一个字。"}]}],
-                temperature=0, vision=True, thinking=False, task=label)
-            res = ("ok", f"认出了颜色：{out[:10]}") if "红" in out else ("warn", f"能调用，但没认对颜色（回复：{out[:30]}）")
+                temperature=0, vision=True, thinking=False, task=label, lang_rule=False)
+            res = (("ok", t("认出了颜色：{text}", text=out[:10])) if "红" in out
+                   else ("warn", t("能调用，但没认对颜色（回复：{text}）", text=out[:30])))
         elif cap == "asr":
             transcribe(_test_audio(), "audio/wav", task=label)
-            res = ("ok", "接口可用")
+            res = ("ok", t("接口可用"))
         elif cap == "embed":
             _embed_down_until.pop(paths.current_user(), None)
             v = embed([f"检测向量接口 {time.time()}"])[0]  # 带时间戳，不会命中缓存
-            res = ("ok", f"{len(v)} 维向量")
+            res = ("ok", t("{n} 维向量", n=len(v)))
         else:
             raise ValueError(cap)
     except Exception as e:  # noqa: BLE001

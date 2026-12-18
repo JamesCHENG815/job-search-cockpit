@@ -21,6 +21,7 @@ from pathlib import Path
 import pandas as pd
 
 from . import llm
+from .i18n import t
 
 NOTE_ID = "N"
 OK, WEAK, BAD = "有依据", "有夸大", "没依据"
@@ -52,10 +53,10 @@ def bm25(docs: list[list[str]], query: list[str], k1: float = 1.5, b: float = 0.
     scores = []
     for d in docs:
         tf, dl, s = Counter(d), len(d), 0.0
-        for t, qn in q.items():
-            if t in tf:
-                idf = math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5))
-                s += idf * tf[t] * (k1 + 1) / (tf[t] + k1 * (1 - b + b * dl / avg)) * min(qn, 3)
+        for w, qn in q.items():
+            if w in tf:
+                idf = math.log(1 + (n - df[w] + 0.5) / (df[w] + 0.5))
+                s += idf * tf[w] * (k1 + 1) / (tf[w] + k1 * (1 - b + b * dl / avg)) * min(qn, 3)
         scores.append(s)
     return scores
 
@@ -143,7 +144,7 @@ def select_materials(root: Path, files: pd.DataFrame, query: str, summarize, bud
             s = _rrf(s, _cosine(embedder, vec_query,
                                 [f"{r.path} {r.skill} {r.note}" for r in files.itertuples()]))
         except Exception as e:  # noqa: BLE001
-            embedder, vector = None, f"调用失败，只用了关键词（{str(e)[:60]}）"
+            embedder, vector = None, t("调用失败，只用了关键词（{e}）", e=str(e)[:60])
     files["score"] = s
     # 用户写了说明的最优先，其次相关度，再其次能读内容、文件大一点的
     files["rank"] = (files["note"] != "").astype(int) * 2 + files["score"] + files["readable"].astype(int) * 0.15 \
@@ -173,7 +174,7 @@ def select_materials(root: Path, files: pd.DataFrame, query: str, summarize, bud
             # 向量只看片段本身：带上路径的话同一个文件的片段都很像，无关的函数也会跟着排上来（BM25 那路带路径）
             chunk_scores = _rrf(chunk_scores, _cosine(embedder, vec_query, [c for _, c in pool]))
         except Exception as e:  # noqa: BLE001
-            vector = f"调用失败，只用了关键词（{str(e)[:60]}）"
+            vector = t("调用失败，只用了关键词（{e}）", e=str(e)[:60])
     ranked = sorted(zip(chunk_scores, pool), key=lambda x: -(x[0] + files.at[x[1][0], "rank"] * 0.5))
 
     picked: dict[int, list[str]] = {}
@@ -228,12 +229,12 @@ def claims(result: dict) -> list[dict]:
     """把生成结果拆成一条条要核对的内容：{key, kind, text, src}"""
     out = []
     for i, p in enumerate(result.get("projects") or []):
-        for j, (t, s) in enumerate(zip(p["bullets"], p.get("bullet_src") or [[]] * len(p["bullets"]))):
-            out.append({"key": f"P{i + 1}-{j + 1}", "kind": "经历", "text": t, "src": s})
-    for j, (t, s) in enumerate(zip(result.get("strengths") or [], result.get("strength_src") or [])):
-        out.append({"key": f"S{j + 1}", "kind": "核心优势", "text": t, "src": s})
-    for j, (t, s) in enumerate(zip(result.get("skills") or [], result.get("skill_src") or [])):
-        out.append({"key": f"K{j + 1}", "kind": "技能", "text": t, "src": s})
+        for j, (x, s) in enumerate(zip(p["bullets"], p.get("bullet_src") or [[]] * len(p["bullets"]))):
+            out.append({"key": f"P{i + 1}-{j + 1}", "kind": "经历", "text": x, "src": s})
+    for j, (x, s) in enumerate(zip(result.get("strengths") or [], result.get("strength_src") or [])):
+        out.append({"key": f"S{j + 1}", "kind": "核心优势", "text": x, "src": s})
+    for j, (x, s) in enumerate(zip(result.get("skills") or [], result.get("skill_src") or [])):
+        out.append({"key": f"K{j + 1}", "kind": "技能", "text": x, "src": s})
     return out
 
 
@@ -248,9 +249,10 @@ def _material_blob(materials: dict[str, dict], ids: list[str], notes: str) -> st
     return "\n".join(parts).lower()
 
 
-_PLACEHOLDER = re.compile(r"\[(?:待补充|X|如果做过)[^\]]*\]|［[^］]*］")
+# 占位：中文「[待补充：…]」「[X]」「[如果做过：…]」，英文界面下是「[TBD: …]」「[If you did: …]」
+_PLACEHOLDER = re.compile(r"\[(?:待补充|X|如果做过|(?i:tbd|if you))[^\]]*\]|［[^］]*］")
 _NUM = re.compile(r"\d+(?:\.\d+)?%?")
-_LABEL = re.compile(r"^[^\s：:\[\]［］]{1,8}[：:]\s*")
+_LABEL = re.compile(r"^[^\s：:\[\]［］]{1,12}[：:]\s*")   # 「背景：」「Background:」
 
 
 def only_placeholder(text: str) -> bool:
@@ -265,22 +267,22 @@ def code_check(c: dict, materials: dict[str, dict], notes: str) -> tuple[str, st
     if only_placeholder(c["text"]):
         return "", ""
     if not ids:
-        return BAD, "没标来源"
+        return BAD, t("没标来源")
     bad = [i for i in ids if i != NOTE_ID and i not in materials]
     if bad:
-        return BAD, f"来源 {'、'.join(bad)} 不在交给 AI 的材料里"
+        return BAD, t("来源 {ids} 不在交给 AI 的材料里", ids=t("、").join(bad))
     blob = _material_blob(materials, ids, notes)
     everything = _material_blob(materials, list(materials) + [NOTE_ID], notes)
     if c["kind"] == "技能":
         words = [w for w in re.split(r"[\s/、,，()（）]+", c["text"].lower()) if len(w) >= 2]
         if words and not any(w in everything for w in words):
             # 只是字面没找到（可能材料里是中文说法，如「A/B 实验」对「A/B Testing」），交给模型判断
-            return SOFT, "这个技能词在材料里字面找不到"
+            return SOFT, t("这个技能词在材料里字面找不到")
     text = _PLACEHOLDER.sub("", c["text"])
     nums = [n for n in _NUM.findall(text) if not re.fullmatch(r"(19|20)\d\d", n) and n not in {"1", "2", "3"}]
     missing = [n for n in nums if n.rstrip("%") not in everything]
     if missing:
-        return WEAK, f"数字 {'、'.join(missing)} 在材料里找不到，确认是真实的"
+        return WEAK, t("数字 {nums} 在材料里找不到，确认是真实的", nums=t("、").join(missing))
     return "", ""
 
 
@@ -291,7 +293,7 @@ VERIFY_PROMPT = """你是严格的简历事实核对员。下面是候选人的�
 - 有夸大：做过类似的事，但写得比材料大（比如材料只是参与、写成了主导；材料没有结果、写出了结果；用了材料里没有的工具名）
 - 没依据：材料里找不到
 
-经历开头的「背景：」「方案：」「价值：」这类前缀只是格式，不用核对；「价值」写出的结果、效果必须在材料里能看到，材料里没有结果却写了结果（包括「显著提升」这类没数字的说法）算有夸大。「[待补充：…]」是留给候选人填的占位，不算内容。
+经历开头的「背景：」「方案：」「价值：」（英文是 Background: / Approach: / Impact:）这类前缀只是格式，不用核对；「价值」写出的结果、效果必须在材料里能看到，材料里没有结果却写了结果（包括「显著提升」这类没数字的说法）算有夸大。「[待补充：…]」「[TBD: …]」是留给候选人填的占位，不算内容。
 只看材料，不要因为「这个岗位通常会做」就判有依据。给「有夸大 / 没依据」的写一句原因，并给出只用材料事实的改写（没法改就留空）。
 
 ## 候选人的职责说明 [N]
@@ -305,6 +307,18 @@ VERIFY_PROMPT = """你是严格的简历事实核对员。下面是候选人的�
 
 只输出一个 JSON，不要其他文字：
 {{"checks": [{{"key": "编号", "verdict": "有依据 / 有夸大 / 没依据", "reason": "一句话原因", "fix": "改写建议，可空"}}]}}"""
+
+
+# 英文界面下模型偶尔把固定词也翻成英文：按英文说法再认一次（先认「没依据」，unsupported 里也含 supported）
+_EN_VERDICT = ((BAD, ("unsupported", "not supported", "no evidence", "no basis")),
+               (WEAK, ("overstat", "exaggerat", "inflat")), (OK, ("supported",)))
+
+
+def parse_verdict(s) -> str:
+    s = str(s or "")
+    hit = next((x for x in (OK, WEAK, BAD) if x in s), None)
+    low = s.lower()
+    return hit or next((x for x, words in _EN_VERDICT if any(w in low for w in words)), OK)
 
 
 def verify(result: dict, materials: list[dict], notes: str, thinking: bool = False) -> dict[str, dict]:
@@ -328,7 +342,7 @@ def verify(result: dict, materials: list[dict], notes: str, thinking: bool = Fal
         for v in data if isinstance(data, list) else []:
             if not isinstance(v, dict) or v.get("key") not in checks:
                 continue
-            verdict = next((x for x in (OK, WEAK, BAD) if x in str(v.get("verdict", ""))), OK)
+            verdict = parse_verdict(v.get("verdict"))
             ck = checks[v["key"]]
             if ck.pop("soft", False):
                 ck.update(status=verdict, reason=str(v.get("reason") or "") if verdict != OK else "",

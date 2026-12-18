@@ -14,6 +14,7 @@ import pandas as pd
 
 from . import grounding, llm
 from . import paths
+from .i18n import is_en, t
 
 # ---------- 后缀 → 技能（可在界面里改，改动存到 data/skill_map.json） ----------
 
@@ -40,7 +41,7 @@ MAX_SUMMARY_MB = 10  # 超过这个大小的 Excel / PDF / Word 等不读内容�
 
 
 def load_skill_map() -> dict[str, str]:
-    m = dict(DEFAULT_SKILL_MAP)
+    m = {k: t(v) for k, v in DEFAULT_SKILL_MAP.items()}   # 没自己改过的：技能名跟着界面语言
     if skill_map_path().exists():
         try:
             m = {k.lower(): v for k, v in json.loads(skill_map_path().read_text("utf-8")).items()}
@@ -129,7 +130,7 @@ def check_root(folder: str | Path) -> Path:
     if paths.MULTIUSER:
         base = paths.upload_dir().resolve()
         if not root.resolve().is_relative_to(base):
-            raise PermissionError("只能扫描自己上传的项目")
+            raise PermissionError(t("只能扫描自己上传的项目"))
     return root
 
 
@@ -154,12 +155,12 @@ def extract_zip(data: bytes, name: str) -> Path:
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile:
-        raise ValueError("不是有效的 zip 文件") from None
+        raise ValueError(t("不是有效的 zip 文件")) from None
     infos = [i for i in zf.infolist() if not i.is_dir()]
     if len(infos) > MAX_ZIP_FILES:
-        raise ValueError(f"文件太多（{len(infos)} 个），最多 {MAX_ZIP_FILES} 个")
+        raise ValueError(t("文件太多（{n} 个），最多 {max} 个", n=len(infos), max=MAX_ZIP_FILES))
     if sum(i.file_size for i in infos) > MAX_UNZIPPED:
-        raise ValueError("解压后超过 500 MB，请只打包需要的文件")
+        raise ValueError(t("解压后超过 500 MB，请只打包需要的文件"))
     for old in sorted((d for d in base.iterdir() if d.is_dir()), key=lambda d: d.stat().st_mtime)[:-(KEEP_UPLOADS - 1) or None]:
         shutil.rmtree(old, ignore_errors=True)
     dest = (base / f"{safe_name(Path(name).stem) or '项目'}_{datetime.now():%m%d%H%M%S}").resolve()
@@ -184,7 +185,7 @@ def scan(folder: str | Path, skill_map: dict[str, str] | None = None) -> pd.Data
     """列出文件夹里的交付物文件（跳过隐藏文件、临时文件、.git 等）"""
     root = check_root(folder)
     if not root.is_dir():
-        raise FileNotFoundError(f"找不到文件夹：{root}")
+        raise FileNotFoundError(t("找不到文件夹：{p}", p=root))
     skill_map = skill_map or load_skill_map()
     rows = []
     for p in root.rglob("*"):
@@ -197,8 +198,8 @@ def scan(folder: str | Path, skill_map: dict[str, str] | None = None) -> pd.Data
         st_ = p.stat()
         rows.append({
             "path": rel.as_posix(),
-            "folder": rel.parts[0] if len(rel.parts) > 1 else "（根目录）",
-            "ext": ext or "（无后缀）",
+            "folder": rel.parts[0] if len(rel.parts) > 1 else t("（根目录）"),
+            "ext": ext or t("（无后缀）"),
             "skill": skill_map.get(ext, ""),
             "size_kb": round(st_.st_size / 1024, 1),
             "modified": datetime.fromtimestamp(st_.st_mtime).date().isoformat(),
@@ -237,13 +238,13 @@ _GENERIC = {
 
 def _tokens(text: str) -> set[str]:
     out = set(_COMPANY_RE.findall(text))
-    for t in _SPLIT.split(text):
-        t = t.strip()
-        if len(t) < 2 or t.lower() in _GENERIC or re.fullmatch(r"[vV]?\d+[\d.]*", t):
+    for tok in _SPLIT.split(text):
+        tok = tok.strip()
+        if len(tok) < 2 or tok.lower() in _GENERIC or re.fullmatch(r"[vV]?\d+[\d.]*", tok):
             continue
-        if re.search(r"\d{4}", t) and not re.search(r"[A-Za-z一-龥]{2}", t):
+        if re.search(r"\d{4}", tok) and not re.search(r"[A-Za-z一-龥]{2}", tok):
             continue
-        out.add(t)
+        out.add(tok)
     return out
 
 
@@ -511,8 +512,10 @@ ROLE_GUIDE = {
 
 GENERIC_GUIDE = ("按这个岗位在招聘市场上最常见的能力要求来组织材料：突出和岗位直接相关的工具、方法、业务场景和产出，"
                  "动词具体（搭建、分析、实现、推动、优化……）。核心优势写这个岗位最看重、材料里又有支撑的 3-5 项能力。")
-_ROLE_KEYWORDS = {"AI 应用工程师": ("ai", "大模型", "llm", "aigc", "agent", "智能体", "rag", "prompt", "算法", "nlp", "机器学习"),
-               "数据分析师": ("数据", "分析", "bi", "商业", "经营", "增长", "数仓", "报表", "指标")}
+_ROLE_KEYWORDS = {"AI 应用工程师": ("ai", "大模型", "llm", "aigc", "agent", "智能体", "rag", "prompt", "算法", "nlp", "机器学习",
+                                 "ml", "genai", "machine"),
+               "数据分析师": ("数据", "分析", "bi", "商业", "经营", "增长", "数仓", "报表", "指标",
+                         "data", "analyst", "analytics", "insights", "reporting")}
 
 
 def role_guide(role: str) -> str:
@@ -542,7 +545,7 @@ GEN_PROMPT = """你是严谨的简历顾问。请根据「用户确认是自己�
    - 价值（1 条）：带来了什么结果或改变（效率、准确率、用户、业务决策……）。只写材料或职责说明里有的结果；
      没有就写「[待补充：xxx]」占位（如「[待补充：上线后节省的时间 / 使用人数]」），不要用「显著提升」「大幅优化」这类空话凑。
    每条一两句，不超过 80 字；text 里不要再写「背景：」这类前缀，前缀放在 part / label 里。
-5. 用简体中文。
+5. {lang_rule}
 
 ## 目标岗位：{role}
 {role_guide}
@@ -618,11 +621,13 @@ def build_prompt(folder: str | Path, files: pd.DataFrame, role: str, company: st
     text = grounding.materials_text(materials)
     if usage["omitted"]:
         text += f"\n（另有 {usage['omitted']} 个文件和岗位关系不大、因篇幅省略，见上面的统计）"
+    lang_rule = ("用英文（English）写 text、strengths、skills、questions、jd_match；part 仍然只能是 背景 / 方案 / 价值 这三个词，"
+                 "label 用英文；占位写成「[TBD: xxx]」（代替「[待补充：xxx]」）。" if is_en() else "用简体中文。")
     stat_text = (f"共 {st_['total']} 个文件；按技能：{st_.get('by_skill', {})}；按后缀：{st_.get('by_ext', {})}；"
                  f"按子文件夹：{st_.get('by_folder', {})}")
     dr = st_.get("date_range")
     prompt = GEN_PROMPT.format(
-        role=role, role_guide=role_guide(role), folder_name=root.name, company=company or "（未知）",
+        role=role, role_guide=role_guide(role), folder_name=root.name, company=company or "（未知）", lang_rule=lang_rule,
         date_range=f"{dr[0]} ~ {dr[1]}" if dr else "未知",
         period=period.strip() or "（用户没填，按文件修改时间推断）", notes=notes.strip() or "（用户没有填写，按执行者的口吻保守地写）",
         stats=stat_text, files=text or "（无）",
@@ -649,9 +654,9 @@ def _part_bullet(b) -> tuple[str, list[str]]:
     if isinstance(b, dict) and text:
         part = str(b.get("part") or "").strip()
         label = str(b.get("label") or "").strip() if part == "方案" else ""
-        prefix = (label or part).strip("：: ")
-        if prefix and not re.match(r"^[^\s：:\[\]［］]{1,8}[：:]", text):
-            text = f"{prefix}：{text}"
+        prefix = (label or t(part)).strip("：: ")   # 英文界面：Background / Approach / Impact
+        if prefix and not re.match(r"^[^\s：:\[\]［］]{1,12}[：:]", text):
+            text = f"{prefix}{t('：')}{text}"
     return text, src
 
 
@@ -664,13 +669,13 @@ def generate(prompt: str, thinking: bool = False) -> dict:
         if isinstance(p, dict):
             bs = [_part_bullet(b) for b in p.get("bullets") or []]
             projects.append({k: str(p.get(k, "") or "") for k in ("name", "company", "period", "role")}
-                            | {"bullets": [t for t, _ in bs if t], "bullet_src": [s_ for t, s_ in bs if t]})
+                            | {"bullets": [x for x, _ in bs if x], "bullet_src": [s_ for x, s_ in bs if x]})
     strengths = [_item(x) for x in data.get("strengths") or []]
     skills = [_item(x, "name") for x in data.get("skills") or []]
     return {
         "projects": projects,
-        "strengths": [t for t, _ in strengths if t], "strength_src": [s_ for t, s_ in strengths if t],
-        "skills": [t for t, _ in skills if t], "skill_src": [s_ for t, s_ in skills if t],
+        "strengths": [x for x, _ in strengths if x], "strength_src": [s_ for x, s_ in strengths if x],
+        "skills": [x for x, _ in skills if x], "skill_src": [s_ for x, s_ in skills if x],
         "questions": [str(x) for x in data.get("questions") or []],
         "jd_match": [{k: str(m.get(k, "") or "") for k in ("req", "status", "evidence")}
                      for m in data.get("jd_match") or [] if isinstance(m, dict)],
@@ -681,24 +686,25 @@ def generate(prompt: str, thinking: bool = False) -> dict:
 
 def project_markdown(p: dict) -> list[str]:
     """一个项目（项目库的一行，bullets 是一行一条的文本或列表）→ Markdown 行"""
-    meta = "｜".join(x for x in (p.get("company") or "个人项目", p.get("role"), p.get("period")) if x)
+    sep = " | " if is_en() else "｜"
+    meta = sep.join(x for x in (p.get("company") or t("个人项目"), p.get("role"), p.get("period")) if x)
     bullets = p.get("bullets") or []
     if isinstance(bullets, str):
         bullets = bullets.splitlines()
-    return [f"### {p.get('name') or '项目'}｜{meta}", "", *[f"- {b.strip()}" for b in bullets if b.strip()], ""]
+    return [f"### {p.get('name') or t('项目')}{sep}{meta}", "", *[f"- {b.strip()}" for b in bullets if b.strip()], ""]
 
 
 def library_markdown(items: list[dict], strengths: dict[str, list[str]] | None = None,
-                     title: str = "项目库") -> str:
+                     title: str = "") -> str:
     """项目库导出：按目标岗位分组，先核心优势再项目经历"""
-    lines = [f"# {title}", "", f"> 导出于 {datetime.now():%Y-%m-%d}", ""]
+    lines = [f"# {title or t('项目库')}", "", "> " + t("导出于 {d}", d=f"{datetime.now():%Y-%m-%d}"), ""]
     strengths = strengths or {}
     roles = list(dict.fromkeys([*(p["target_role"] for p in items), *strengths]))
     for role in roles:
         ps = [p for p in items if p["target_role"] == role]
-        lines += [f"## {role}", ""]
+        lines += [f"## {t(role)}", ""]
         if strengths.get(role):
-            lines += ["**核心优势**", "", *[f"- {s}" for s in strengths[role]], ""]
+            lines += [t("**核心优势**"), "", *[f"- {s}" for s in strengths[role]], ""]
         for p in ps:
             lines += project_markdown(p)
     return "\n".join(lines).rstrip() + "\n"

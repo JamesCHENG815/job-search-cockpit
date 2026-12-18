@@ -9,6 +9,7 @@ import pandas as pd
 import streamlit as st
 
 from . import db
+from .i18n import month_day, t, weekday
 
 STAGE_COLS = list(db.STAGES)
 INTERVIEW_COLS = ["interview1", "interview2", "interview3", "hr_interview"]
@@ -192,8 +193,8 @@ def fmt_slot(s) -> str:
     """'2026-12-10 14:00' -> '12-10 周四 14:00'"""
     ts = pd.to_datetime(s, errors="coerce")
     if pd.isna(ts):
-        return "时间未定"
-    return f"{ts:%m-%d} 周{WEEKDAYS[ts.weekday()]} {ts:%H:%M}"
+        return t("时间未定")
+    return f"{ts:%m-%d} {weekday(ts)} {ts:%H:%M}"
 
 
 def day_counts(dates: pd.Series, keys: pd.Series | None = None) -> pd.Series:
@@ -272,18 +273,18 @@ def written_results(applied: pd.DataFrame, ivs: pd.DataFrame) -> pd.Series:
 def _countdown(ts: pd.Timestamp, today: date) -> tuple[str, str]:
     days = (ts.date() - today).days
     if days == 0:
-        return "今天", "now"
+        return t("今天"), "now"
     if days == 1:
-        return "明天", "soon"
+        return t("明天"), "soon"
     if days == 2:
-        return "后天", "soon"
-    return f"{days} 天后", ""
+        return t("后天"), "soon"
+    return t("{n} 天后", n=days), ""
 
 
 def timeline(upcoming: pd.DataFrame, today: date, limit: int | None = None) -> None:
     """接下来的面试：日期块 + 公司岗位 + 环节/形式/地点 + 倒计时"""
     if upcoming.empty:
-        st.html('<div class="ja-empty">未来 7 天没有面试安排。</div>')
+        st.html(f'<div class="ja-empty">{t("未来 7 天没有面试安排。")}</div>')
         return
     rows = upcoming.head(limit) if limit else upcoming
     items = []
@@ -291,16 +292,16 @@ def timeline(upcoming: pd.DataFrame, today: date, limit: int | None = None) -> N
         ts = r.ts
         tag, cls = _countdown(ts, today)
         hm = "" if (ts.hour, ts.minute) == (0, 0) else f"{ts:%H:%M}"  # 只填了日期的不显示 00:00
-        meta = " · ".join(x for x in [db.STAGES.get(r.stage, r.stage), hm, r.mode, r.location] if x)
+        meta = " · ".join(x for x in [t(db.STAGES.get(r.stage, r.stage)), hm, t(r.mode), r.location] if x)
         e = html.escape
         items.append(
             f'<div class="ja-item{" today" if cls == "now" else ""}">'
-            f'<div class="ja-date"><b>{ts:%m/%d}</b><span>周{WEEKDAYS[ts.weekday()]}</span></div>'
+            f'<div class="ja-date"><b>{ts:%m/%d}</b><span>{weekday(ts)}</span></div>'
             f'<div class="ja-main"><div class="ja-title">{e(r.company)} · {e(r.position)}</div>'
             f'<div class="ja-meta">{e(meta)}</div></div>'
             f'<span class="ja-tag {cls}">{tag}</span></div>')
     more = len(upcoming) - len(rows)
-    tail = f'<div class="ja-empty">还有 {more} 场，去「面试日程」查看</div>' if more > 0 else ""
+    tail = f'<div class="ja-empty">{t("还有 {n} 场，去「面试日程」查看", n=more)}</div>' if more > 0 else ""
     st.html(f'<div class="ja-tl">{"".join(items)}{tail}</div>')
 
 
@@ -348,25 +349,25 @@ def pending_results(ivs: pd.DataFrame, now: datetime | None = None) -> pd.DataFr
 def result_todo(rows: pd.DataFrame, limit: int | None = None) -> None:
     """待填结果列表：样式和 timeline() 一样，右边标「等结果」或「没记结果」"""
     if rows.empty:
-        st.html('<div class="ja-empty">面过的都记好结果了 👍</div>')
+        st.html(f'<div class="ja-empty">{t("面过的都记好结果了 👍")}</div>')
         return
     shown = rows.head(limit) if limit else rows
     e = html.escape
     items = []
     for r in shown.itertuples():
         ts = r.ts
-        date_html = (f'<b>{ts:%m/%d}</b><span>周{WEEKDAYS[ts.weekday()]}</span>' if not pd.isna(ts)
-                     else "<b>—</b><span>未定</span>")
-        meta = " · ".join(x for x in [db.STAGES.get(r.stage, r.stage),
-                                       "" if pd.isna(ts) else f"{ts:%H:%M}", r.mode] if x)
-        tag = ("等结果", "soon") if r.result == "已面待结果" else ("没记结果", "")
+        date_html = (f'<b>{ts:%m/%d}</b><span>{weekday(ts)}</span>' if not pd.isna(ts)
+                     else f"<b>—</b><span>{t('未定')}</span>")
+        meta = " · ".join(x for x in [t(db.STAGES.get(r.stage, r.stage)),
+                                       "" if pd.isna(ts) else f"{ts:%H:%M}", t(r.mode)] if x)
+        tag = (t("等结果"), "soon") if r.result == "已面待结果" else (t("没记结果"), "")
         items.append(
             f'<div class="ja-item"><div class="ja-date">{date_html}</div>'
             f'<div class="ja-main"><div class="ja-title">{e(r.company)} · {e(r.position)}</div>'
             f'<div class="ja-meta">{e(meta)}</div></div>'
             f'<span class="ja-tag {tag[1]}">{tag[0]}</span></div>')
     more = len(rows) - len(shown)
-    tail = f'<div class="ja-empty">还有 {more} 场，在下面表格里看</div>' if more > 0 else ""
+    tail = f'<div class="ja-empty">{t("还有 {n} 场，在下面表格里看", n=more)}</div>' if more > 0 else ""
     st.html(f'<div class="ja-tl">{"".join(items)}{tail}</div>')
 
 
@@ -377,11 +378,11 @@ def text_color() -> str:
 
 def greeting() -> str:
     h = datetime.now().hour
-    return "早上好" if h < 11 else "中午好" if h < 13 else "下午好" if h < 18 else "晚上好"
+    return t("早上好" if h < 11 else "中午好" if h < 13 else "下午好" if h < 18 else "晚上好")
 
 
 def today_str(d: date) -> str:
-    return f"{d.month} 月 {d.day} 日 · 周{WEEKDAYS[d.weekday()]}"
+    return f"{month_day(d)} · {weekday(d)}"
 
 
 # ---------- 模型能力提示 ----------
@@ -403,5 +404,5 @@ def capability_note(cap: str, text: str) -> bool:
         return True
     a, b = st.columns([5, 1], vertical_alignment="center")
     a.caption(f"⚠️ {text}")
-    b.page_link("views/settings.py", label="模型设置 →")
+    b.page_link("views/settings.py", label=t("模型设置 →"))
     return False

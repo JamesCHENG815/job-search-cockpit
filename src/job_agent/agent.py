@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta
 import pandas as pd
 
 from . import db, jd_match, llm, projects, ui, usage
+from .i18n import is_en, t, weekday
 
 MAX_STEPS = 8
 TASK = "求职助手·对话"
@@ -40,7 +41,7 @@ SYSTEM = """你是求职助手，帮用户管理求职：投递记录、面试�
 - 状态只能是：{statuses}。面试环节只能是：{stages}。
 - 面试记录一轮一条：「约了二面」「HR 面约在周五」是新的一轮，用 add_interview 新记一场；只有同一轮改期、改形式、记结果才用 update_interview。
 - 用户想去做的事要在别的页面完成（生成简历、开始模拟面试…）时，调 open_page 给出入口。
-- 回答用简体中文，简洁，先给结论；列表不超过 10 条，多了说总数。提到投递时带上公司和岗位。工具结果里的 id、app_id、interview_id 是内部编号，只用来调工具，回复里一个都不要写（包括括号里的「id: 8」）；也不用讲自己下一步要调什么工具。"""
+- 回答用{reply_lang}，简洁，先给结论；列表不超过 10 条，多了说总数。提到投递时带上公司和岗位。工具结果里的 id、app_id、interview_id 是内部编号，只用来调工具，回复里一个都不要写（包括括号里的「id: 8」）；也不用讲自己下一步要调什么工具。"""
 
 
 # 模型偶尔还是会把内部编号写进回复（「找到了示例公司H的投递记录（id: 8）」），显示前用代码去掉
@@ -133,7 +134,7 @@ def _row(app_id) -> dict:
     df = _apps()
     hit = df[df["id"] == int(app_id)] if not df.empty else df
     if hit.empty:
-        raise ToolError(f"没有 id={app_id} 的投递，先用 search_applications 查 id")
+        raise ToolError(t("没有 id={id} 的投递，先用 search_applications 查 id", id=app_id))
     return hit.iloc[0].to_dict()
 
 
@@ -141,9 +142,10 @@ def _wd(v) -> str:
     """'2026-12-12 15:00' → '2026-12-12 15:00（周六）'：模型自己算星期容易错"""
     v = _s(v)
     try:
-        return f"{v}（周{'一二三四五六日'[date.fromisoformat(v[:10]).weekday()]}）" if v else ""
+        wd = weekday(date.fromisoformat(v[:10])) if v else ""
     except ValueError:
         return v
+    return (f"{v} ({wd})" if is_en() else f"{v}（{wd}）") if v else ""
 
 
 def _s(v) -> str:
@@ -229,10 +231,10 @@ def match_jd(app_id: int) -> dict:
     r = _row(app_id)
     jd = (r.get("jd_text") or "").strip()
     if not jd:
-        raise ToolError("这条投递没存 JD 原文，没法匹配：请用户在投递管理里补上 JD")
+        raise ToolError(t("这条投递没存 JD 原文，没法匹配：请用户在投递管理里补上 JD"))
     reqs = jd_match.extract_requirements(jd)
     if not reqs:
-        raise ToolError("没能从 JD 里拆出要求")
+        raise ToolError(t("没能从 JD 里拆出要求"))
     lib, works = db.list_projects(), db.list_work()
     syn = projects.load_synonyms()
     base_units = jd_match.other_units(works, [], "")
@@ -277,17 +279,17 @@ def _date(v: str, field: str, allow_empty: bool = False) -> str:
     try:
         return date.fromisoformat(v).isoformat()
     except ValueError:
-        raise ToolError(f"{field} 要是 YYYY-MM-DD 格式，收到的是「{v}」") from None
+        raise ToolError(t("{field} 要是 YYYY-MM-DD 格式，收到的是「{v}」", field=field, v=v)) from None
 
 
 def _check_add(a: dict) -> dict:
     if not (a.get("company") or "").strip() or not (a.get("position") or "").strip():
-        raise ToolError("公司和岗位都要有")
+        raise ToolError(t("公司和岗位都要有"))
     rec = {k: str(a.get(k) or "").strip() for k in ("company", "position", "city", "channel", "jd_text", "notes",
                                                      "next_step")}
     rec["status"] = a.get("status") or "已投递"
     if rec["status"] not in db.STATUSES:
-        raise ToolError(f"状态只能是 {db.STATUSES}")
+        raise ToolError(t("状态只能是 {v}", v=db.STATUSES))
     rec["applied_date"] = _date(a.get("applied_date") or date.today().isoformat(), "applied_date")
     rec["contact_date"] = rec["applied_date"]
     if a.get("next_date"):
@@ -302,7 +304,7 @@ def _check_update(a: dict) -> tuple[dict, dict]:
     ch = {}
     if a.get("status"):
         if a["status"] not in db.STATUSES:
-            raise ToolError(f"状态只能是 {db.STATUSES}")
+            raise ToolError(t("状态只能是 {v}", v=db.STATUSES))
         ch["status"] = a["status"]
     if "next_step" in a:
         ch["next_step"] = str(a["next_step"] or "").strip()
@@ -312,7 +314,7 @@ def _check_update(a: dict) -> tuple[dict, dict]:
         old = (r.get("notes") or "").rstrip()
         ch["notes"] = (old + "\n" if old else "") + f"[{date.today():%m-%d}] {a['append_note'].strip()}"
     if not ch:
-        raise ToolError("没有要改的字段")
+        raise ToolError(t("没有要改的字段"))
     return r, ch
 
 
@@ -320,14 +322,14 @@ def _check_interview(a: dict) -> tuple[dict, dict]:
     r = _row(a.get("app_id"))
     stage = STAGE_BY_NAME.get(a.get("stage") or "") or (a.get("stage") if a.get("stage") in db.STAGES else None)
     if not stage:
-        raise ToolError(f"面试环节只能是 {list(db.STAGES.values())}")
+        raise ToolError(t("面试环节只能是 {v}", v=list(db.STAGES.values())))
     try:
         ts = datetime.strptime((a.get("scheduled_at") or "").strip()[:16], "%Y-%m-%d %H:%M")
     except ValueError:
-        raise ToolError("scheduled_at 要是 YYYY-MM-DD HH:MM 格式") from None
+        raise ToolError(t("scheduled_at 要是 YYYY-MM-DD HH:MM 格式")) from None
     mode = a.get("mode") or ""
     if mode and mode not in db.INTERVIEW_MODES:
-        raise ToolError(f"形式只能是 {db.INTERVIEW_MODES}")
+        raise ToolError(t("形式只能是 {v}", v=db.INTERVIEW_MODES))
     return r, {"stage": stage, "scheduled_at": ts.strftime("%Y-%m-%d %H:%M"), "mode": mode,
                "location": str(a.get("location") or "").strip()}
 
@@ -336,31 +338,32 @@ def _check_iv_update(a: dict) -> tuple[dict, dict]:
     ivs = db.interviews_df()
     hit = ivs[ivs["id"] == int(a.get("interview_id") or 0)]
     if hit.empty:
-        raise ToolError(f"没有 id={a.get('interview_id')} 的面试记录，先用 upcoming_interviews 或 get_application 查")
+        raise ToolError(t("没有 id={id} 的面试记录，先用 upcoming_interviews 或 get_application 查",
+                          id=a.get("interview_id")))
     iv, ch = hit.iloc[0].to_dict(), {}
     # 用户说的是哪一轮要和这条记录对上：说「约了二面」却拿一面的记录来改时间，会把一面改掉
     said = STAGE_BY_NAME.get(a.get("stage") or "") or (a.get("stage") if a.get("stage") in db.STAGES else None)
     if not said:
-        raise ToolError(f"stage 要写用户说的是哪一轮，只能是 {list(db.STAGES.values())}")
+        raise ToolError(t("stage 要写用户说的是哪一轮，只能是 {v}", v=list(db.STAGES.values())))
     if said != iv["stage"]:
         have = db.STAGES.get(iv["stage"], iv["stage"])
-        raise ToolError(f"这条面试记录是{have}，用户说的是{db.STAGES[said]}：约到新的一轮要用 add_interview 新记一场，"
-                        f"不要改{have}的记录；如果用户确实是要改{have}，stage 传「{have}」")
+        raise ToolError(t("这条面试记录是{have}，用户说的是{said}：约到新的一轮要用 add_interview 新记一场，"
+                          "不要改{have}的记录；如果用户确实是要改{have}，stage 传「{have}」", have=have, said=db.STAGES[said]))
     if a.get("scheduled_at"):
         try:
             ch["scheduled_at"] = datetime.strptime(a["scheduled_at"].strip()[:16], "%Y-%m-%d %H:%M").strftime(
                 "%Y-%m-%d %H:%M")
         except ValueError:
-            raise ToolError("scheduled_at 要是 YYYY-MM-DD HH:MM 格式") from None
+            raise ToolError(t("scheduled_at 要是 YYYY-MM-DD HH:MM 格式")) from None
     for k, allowed in (("mode", db.INTERVIEW_MODES), ("result", db.INTERVIEW_RESULTS)):
         if a.get(k):
             if a[k] not in allowed:
-                raise ToolError(f"{k} 只能是 {allowed}")
+                raise ToolError(t("{k} 只能是 {v}", k=k, v=allowed))
             ch[k] = a[k]
     if a.get("location"):
         ch["location"] = a["location"].strip()
     if not ch:
-        raise ToolError("没有要改的字段")
+        raise ToolError(t("没有要改的字段"))
     return iv, ch
 
 
@@ -372,37 +375,42 @@ def describe(name: str, args: dict) -> list[str]:
     """写操作的确认文案（每行一条）。参数不合法时抛 ToolError"""
     if name == "add_application":
         rec = _check_add(args)
-        lines = [f"新增投递：**{rec['company']} · {rec['position']}**",
-                 f"状态 {rec['status']}，投递日期 {rec['applied_date']}"
-                 + "".join(f"，{lbl} {rec[k]}" for k, lbl in (("city", "城市"), ("channel", "渠道")) if rec.get(k))]
+        sep = t("，")
+        lines = [t("新增投递：{name}", name=f"**{rec['company']} · {rec['position']}**"),
+                 t("状态 {s}，投递日期 {d}", s=t(rec["status"]), d=rec["applied_date"])
+                 + "".join(f"{sep}{t(lbl)} {rec[k]}" for k, lbl in (("city", "城市"), ("channel", "渠道")) if rec.get(k))]
         if rec.get("next_step") or rec.get("next_date"):
-            lines.append(f"下一步：{rec.get('next_step') or ''} {rec.get('next_date') or ''}".strip())
+            lines.append(t("下一步：{v}", v=f"{rec.get('next_step') or ''} {rec.get('next_date') or ''}".strip()))
         if rec.get("jd_text"):
-            lines.append(f"JD 原文 {len(rec['jd_text'])} 字")
+            lines.append(t("JD 原文 {n} 字", n=len(rec["jd_text"])))
         if rec.get("_dup"):
-            lines.append("⚠️ 已经有一条同公司同岗位的投递")
+            lines.append("⚠️ " + t("已经有一条同公司同岗位的投递"))
         return lines
     if name == "update_application":
         r, ch = _check_update(args)
-        lines = [f"修改投递：**{r['company']} · {r['position']}**"]
+        lines = [t("修改投递：{name}", name=f"**{r['company']} · {r['position']}**")]
         for k, v in ch.items():
             if k == "notes":
-                lines.append(f"备注追加：{args['append_note'].strip()}")
+                lines.append(t("备注追加：{v}", v=args["append_note"].strip()))
             else:
                 old, new = (_wd(r.get(k)), _wd(v)) if k == "next_date" else (_s(r.get(k)), _s(v))
-                lines.append(f"{LABEL[k]}：{old or '（空）'} → {new or '（清空）'}")
+                if k == "status":
+                    old, new = t(old), t(new)
+                lines.append(f"{t(LABEL[k])}{t('：')}{old or t('（空）')} → {new or t('（清空）')}")
         return lines
     if name == "add_interview":
         r, iv = _check_interview(args)
-        return [f"记面试：**{r['company']} · {r['position']}**",
-                f"{db.STAGES[iv['stage']]}，{_wd(iv['scheduled_at'])}" + (f"，{iv['mode']}" if iv["mode"] else "")
-                + (f"，{iv['location']}" if iv["location"] else "")]
+        sep = t("，")
+        return [t("记面试：{name}", name=f"**{r['company']} · {r['position']}**"),
+                f"{t(db.STAGES[iv['stage']])}{sep}{_wd(iv['scheduled_at'])}" + (f"{sep}{t(iv['mode'])}" if iv["mode"] else "")
+                + (f"{sep}{iv['location']}" if iv["location"] else "")]
     if name == "update_interview":
         iv, ch = _check_iv_update(args)
-        lines = [f"改面试：**{iv['company']} · {iv['position']}** 的{db.STAGES.get(iv['stage'], iv['stage'])}"]
+        lines = [t("改面试：{name} 的{stage}", name=f"**{iv['company']} · {iv['position']}**",
+                   stage=t(db.STAGES.get(iv["stage"], iv["stage"])))]
         for k, v in ch.items():
-            old, new = (_wd(iv.get(k)), _wd(v)) if k == "scheduled_at" else (_s(iv.get(k)), v)
-            lines.append(f"{IV_LABEL[k]}：{old or '（空）'} → {new}")
+            old, new = (_wd(iv.get(k)), _wd(v)) if k == "scheduled_at" else (t(_s(iv.get(k))), t(v))
+            lines.append(f"{t(IV_LABEL[k])}{t('：')}{old or t('（空）')} → {new}")
         return lines
     raise ToolError(name)
 
@@ -441,29 +449,29 @@ def execute(name: str, args: dict) -> dict:
             return _do_write(name, args)
         if name == "open_page":
             if args.get("page") not in PAGES:
-                raise ToolError(f"页面只能是 {list(PAGES)}")
+                raise ToolError(t("页面只能是 {v}", v=list(PAGES)))
             return {"ok": True, "说明": "页面上已显示入口按钮"}
-        raise ToolError(f"没有这个工具：{name}")
+        raise ToolError(t("没有这个工具：{name}", name=name))
     except ToolError as e:
         return {"error": str(e)}
     except TypeError as e:
-        return {"error": f"参数不对：{e}"}
+        return {"error": t("参数不对：{e}", e=e)}
     except Exception as e:  # noqa: BLE001
-        return {"error": f"执行出错：{e}"}
+        return {"error": t("执行出错：{e}", e=e)}
 
 
 def summarize(name: str, result: dict) -> str:
     """工具结果的一行摘要（页面显示用）"""
     if "error" in result:
-        return f"出错：{result['error']}"
+        return t("出错：{e}", e=result["error"])
     if result.get("cancelled"):
-        return "用户取消了"
-    return {"search_applications": lambda r: f"{r.get('总数', 0)} 条",
-            "upcoming_interviews": lambda r: f"{r.get('场数', 0)} 场",
-            "follow_ups": lambda r: f"到期 {len(r.get('到期待办', []))} 条，久无进展 {r.get('久无进展总数', 0)} 条",
-            "match_jd": lambda r: f"匹配度 {r.get('匹配度')}",
+        return t("用户取消了")
+    return {"search_applications": lambda r: t("{n} 条", n=r.get("总数", 0)),
+            "upcoming_interviews": lambda r: t("{n} 场", n=r.get("场数", 0)),
+            "follow_ups": lambda r: t("到期 {a} 条，久无进展 {b} 条", a=len(r.get("到期待办", [])), b=r.get("久无进展总数", 0)),
+            "match_jd": lambda r: t("匹配度 {v}", v=r.get("匹配度")),
             "get_application": lambda r: f"{r.get('公司')} · {r.get('岗位')}",
-            "usage_summary": lambda r: f"本月 ¥{r.get('本月费用（元）', 0)}"}.get(name, lambda r: "完成")(result)
+            "usage_summary": lambda r: t("本月 ¥{v}", v=r.get("本月费用（元）", 0))}.get(name, lambda r: t("完成"))(result)
 
 
 # ---------- 对话循环 ----------
@@ -475,7 +483,7 @@ def new_state() -> dict:
 def _api_messages(state: dict) -> list[dict]:
     wd = "一二三四五六日"[date.today().weekday()]
     system = SYSTEM.format(today=date.today().isoformat(), weekday=f"周{wd}", statuses="、".join(db.STATUSES),
-                           stages="、".join(db.STAGES.values()))
+                           stages="、".join(db.STAGES.values()), reply_lang="英文（English）" if is_en() else "简体中文")
     msgs = [{"role": "system", "content": system}]
     for m in state["messages"][-40:]:
         msgs.append({k: v for k, v in m.items() if not k.startswith("_")})
@@ -549,16 +557,16 @@ def advance(state: dict, decision: str | None = None, on_step=None) -> str:
                 decision = None
             else:
                 if on_step:
-                    on_step(f"{TOOL_LABELS.get(name, name)}…")
+                    on_step(f"{t(TOOL_LABELS.get(name, name))}…")
                 result = execute(name, args)
             state["pending"].pop(0)
             _tool_result(state, call, result)
         if state["steps"] >= MAX_STEPS:
-            state["messages"].append({"role": "assistant", "content": f"这个问题步骤太多（超过 {MAX_STEPS} 步），我先停在这里。"
-                                                                     "可以把问题拆小一点再问我。"})
+            state["messages"].append({"role": "assistant", "content": t(
+                "这个问题步骤太多（超过 {n} 步），我先停在这里。可以把问题拆小一点再问我。", n=MAX_STEPS)})
             return "done"
         if on_step:
-            on_step("思考中…")
+            on_step(t("思考中…"))
         msg = llm.chat_tools(_api_messages(state), TOOLS, task=TASK)
         state["steps"] += 1
         calls = [{"id": c.id, "type": "function", "function": {"name": c.function.name,
@@ -568,5 +576,5 @@ def advance(state: dict, decision: str | None = None, on_step=None) -> str:
             state["messages"].append({"role": "assistant", "content": msg.content or "", "tool_calls": calls})
             state["pending"] = list(calls)  # 复制一份：执行时会从队列里删，不能动到消息里的 tool_calls
             continue
-        state["messages"].append({"role": "assistant", "content": (msg.content or "").strip() or "（没有回答）"})
+        state["messages"].append({"role": "assistant", "content": (msg.content or "").strip() or t("（没有回答）")})
         return "done"

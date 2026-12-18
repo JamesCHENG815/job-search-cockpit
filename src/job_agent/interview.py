@@ -6,6 +6,7 @@ import json
 import re
 
 from . import db, llm
+from .i18n import is_en, t
 
 # 本地人设文件：和数据库放在同一个文件夹（默认 data/，测试时跟着 JOB_AGENT_DB 走），data/*.json 不进 git
 def persona_path():
@@ -261,13 +262,13 @@ SYSTEM_TEMPLATE = """你在扮演一位真实的面试官，正在对候选人�
 
 ## 规则
 1. 一次只问一个问题：每条消息里只能有一个问号，问完就停，等候选人回答。不要把几个问题打包在一起问。
-   除了英文环节，全程用中文。
-2. 每条消息开头写当前环节，格式：「【环节 N/{n_steps} · 环节名】」（追问时环节号不变），然后是你要说的话。
+   {lang_line}
+2. 每条消息开头写当前环节，格式：「【环节 N/{n_steps} · 环节名】」（追问时环节号不变），然后是你要说的话。{step_hint}
 3. 说话像真人面试官：简短（一般不超过 150 字），口语化；可以先用一句话简单回应候选人的回答，但不要评价对错、不要给提示、不要讲答案。
 4. 问题要结合 JD 和简历里的具体内容（项目、数字、工具），不要问泛泛的题。
 5. 候选人回答含糊、没有数字、没讲清自己的职责、口径不清时，一定要追问；同一个主问题最多追问 2 次，然后进入下一题。
 6. SQL 题要给出清楚的表名和字段（必要时给几行样例数据），让候选人现场写。
-7. 英文环节用英文提问，候选人用中文回答时提醒他用英文。
+7. {rule7}
 8. 候选人说想结束、或者所有环节都问完、候选人反问也回答完后，用一两句话礼貌收尾，并在最后单独一行写「{end}」。
 """
 
@@ -296,6 +297,9 @@ def system_prompt(persona: dict, jd: str, resume: str, position: str = "", targe
         jd=(jd or "（没有提供 JD，按岗位方向出题）")[:6000],
         resume=(resume or "（没有提供简历，先请候选人自我介绍，再根据介绍提问）")[:6000],
         end=END_MARK,
+        lang_line="全程用英文（English）说话和提问。" if is_en() else "除了英文环节，全程用中文。",
+        step_hint="「【环节」和「】」照原样写，环节名用英文。" if is_en() else "",
+        rule7="候选人用中文回答也没关系，你继续用英文。" if is_en() else "英文环节用英文提问，候选人用中文回答时提醒他用英文。",
     )
 
 
@@ -401,9 +405,21 @@ def weighted_total(dims: list[dict]) -> float | None:
     return round(sum(d["score"] * d["weight"] for d in scored) / w * 10, 1) if w else None
 
 
+_STEP = re.compile(r"【环节\s*(\d+)\s*/\s*(\d+)\s*·?\s*([^】]*)】")
+
+
 def step_label(reply: str) -> str:
-    m = re.search(r"【环节\s*(\d+)\s*/\s*(\d+)\s*·?\s*([^】]*)】", reply)
+    m = _STEP.search(reply)
     return f"{m.group(1)}/{m.group(2)} {m.group(3).strip()}" if m else ""
+
+
+def display(reply: str) -> str:
+    """页面上显示面试官的话：去掉结束标记；英文界面把「【环节 2/6 · Name】」换成「[Round 2/6 · Name]」"""
+    text = strip_end(reply)
+    if is_en():
+        text = _STEP.sub(lambda m: f"**[Round {m.group(1)}/{m.group(2)}"
+                         + (f" · {m.group(3).strip()}" if m.group(3).strip() else "") + "]** ", text)
+    return text
 
 
 def file_text(name: str, data: bytes, max_pages: int = 6) -> str:

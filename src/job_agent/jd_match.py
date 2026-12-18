@@ -13,6 +13,7 @@ import math
 import re
 
 from . import llm
+from .i18n import t
 
 KINDS = ("技能", "经验", "业务", "软技能")
 MUST, PLUS = "必须", "加分"
@@ -74,7 +75,7 @@ def project_units(projects: list[dict]) -> list[dict]:
 def other_units(works: list[dict], strengths: list[str], skills: str) -> list[dict]:
     units = []
     for w in works:
-        label = f"工作经历：{w.get('company') or ''}"
+        label = t("工作经历：{v}", v=w.get("company") or "")
         units.append({"src": ("work", w.get("company")), "label": label, "text": f"{w.get('title') or ''}",
                       "is_name": True})
         for b in (w.get("bullets") or "").splitlines():
@@ -82,10 +83,10 @@ def other_units(works: list[dict], strengths: list[str], skills: str) -> list[di
                 units.append({"src": ("work", w.get("company")), "label": label, "text": b.strip()})
     for s in strengths:
         if s.strip():
-            units.append({"src": ("strength", 0), "label": "核心优势", "text": s.strip()})
+            units.append({"src": ("strength", 0), "label": t("核心优势"), "text": s.strip()})
     for s in re.split(r"[、,，;；/|\n]+", skills or ""):
         if s.strip():
-            units.append({"src": ("skill", 0), "label": "专业技能", "text": s.strip()})
+            units.append({"src": ("skill", 0), "label": t("专业技能"), "text": s.strip()})
     return [u for u in units if u["text"].strip()]
 
 
@@ -116,11 +117,11 @@ def match_matrix(reqs: list[dict], units: list[dict], synonyms: list[list[str]] 
     for r in reqs:
         groups = _expanded_keywords(r, synonyms)
         row = []
-        for t in texts:
+        for txt in texts:
             if not groups:
                 row.append(0.0)
                 continue
-            n = sum(any(_hit(x, t) for x in g) for g in groups)
+            n = sum(any(_hit(x, txt) for x in g) for g in groups)
             # 命中一半以上的关键词算满（1-2 个关键词的要求命中一个就够）；只命中少数算部分支撑，
             # 免得「数据分析」这类泛词一命中就判有支撑
             row.append(min(1.0, n / math.ceil(len(groups) / 2)))
@@ -136,7 +137,7 @@ def match_matrix(reqs: list[dict], units: list[dict], synonyms: list[list[str]] 
             status = "已开"
             return [[max(a, float(b)) for a, b in zip(kr, sr)] for kr, sr in zip(kw, sem)], status
         except Exception as e:  # noqa: BLE001
-            status = f"调用失败，只用了关键词（{str(e)[:60]}）"
+            status = t("调用失败，只用了关键词（{e}）", e=str(e)[:60])
     return kw, status
 
 
@@ -212,7 +213,7 @@ def coverage(reqs: list[dict], units: list[dict], matrix: list[list[float]]) -> 
         best = matrix[i][j] if j is not None else 0.0
         st_ = _status(best)
         rows.append(r | {"status": st_, "strength": round(best, 2),
-                         "evidence": f"{units[j]['label']}：{units[j]['text']}" if j is not None and st_ != MISS else "",
+                         "evidence": f"{units[j]['label']}{t('：')}{units[j]['text']}" if j is not None and st_ != MISS else "",
                          "suggestion": ""})
     total = sum(WEIGHT[r["level"]] for r in reqs) or 1
     score = sum(WEIGHT[r["level"]] * VALUE[r["status"]] for r in rows) / total
@@ -250,13 +251,25 @@ evidence 写对应的是简历里哪一条（照抄几个字就行）；部分�
 {{"checks": [{{"id": "R1", "status": "有支撑 / 部分支撑 / 缺少", "evidence": "…", "suggestion": "…"}}]}}"""
 
 
+# 英文界面下模型偶尔把固定词翻成英文：按英文说法再认一次（partly supported 先于 supported，not supported 算缺少）
+_EN_STATUS = ((PART, ("partial", "partly")), (MISS, ("missing", "not supported", "lack", "not found")),
+              (OK, ("supported", "met")))
+
+
+def parse_status(s, default: str) -> str:
+    s = str(s or "")
+    hit = next((x for x in (PART, MISS, OK) if x in s), None)
+    low = s.lower()
+    return hit or next((x for x, words in _EN_STATUS if any(w in low for w in words)), default)
+
+
 def verify(reqs: list[dict], units: list[dict], cov: dict, thinking: bool = False) -> dict:
     """模型逐条核对，覆盖本地判断；返回新的 coverage 结构"""
     req_text = "\n".join(f"{r['id']}（{r['level']}，{r['kind']}）：{r['text']}" for r in reqs)
     groups: dict[str, list[str]] = {}
     for u in units:
         groups.setdefault(u["label"], []).append(u["text"])
-    resume = "\n".join(f"### {g}\n" + "\n".join(f"- {t}" for t in ts) for g, ts in groups.items())
+    resume = "\n".join(f"### {g}\n" + "\n".join(f"- {x}" for x in ts) for g, ts in groups.items())
     out = llm.chat([{"role": "user", "content": VERIFY_PROMPT.format(reqs=req_text, resume=resume[:12000])}],
                    temperature=0, thinking=thinking, task="JD 匹配·AI 核对")
     data = {str(c.get("id")): c for c in llm.parse_json(out).get("checks") or [] if isinstance(c, dict)}
@@ -264,7 +277,7 @@ def verify(reqs: list[dict], units: list[dict], cov: dict, thinking: bool = Fals
     for r in cov["rows"]:
         c = data.get(r["id"])
         if c:
-            st_ = next((x for x in (PART, MISS, OK) if x in str(c.get("status", ""))), r["status"])
+            st_ = parse_status(c.get("status"), r["status"])
             r = r | {"status": st_, "evidence": str(c.get("evidence") or "") if st_ != MISS else "",
                      "suggestion": str(c.get("suggestion") or "")}
         rows.append(r)

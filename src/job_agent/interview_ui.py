@@ -10,6 +10,7 @@ import pandas as pd
 import streamlit as st
 
 from . import db, interview, recording, ui
+from .i18n import t
 
 ss = st.session_state
 
@@ -58,7 +59,7 @@ def _ask() -> None:
     try:
         reply = interview.interviewer_reply(m["system"], m["messages"], thinking=m["thinking"])
     except Exception as e:  # noqa: BLE001
-        ss["mock_error"] = f"面试官没有回应：{e}"
+        ss["mock_error"] = t("面试官没有回应：{e}", e=e)
         return
     ss.pop("mock_error", None)
     m["messages"].append({"role": "assistant", "content": reply})
@@ -77,7 +78,7 @@ def finish() -> None:
     try:
         res = interview.evaluate(m["persona"], m["messages"], m["jd"])
     except Exception as e:  # noqa: BLE001
-        ss["mock_error"] = f"评分失败：{e}，可以再点一次「结束并评分」"
+        ss["mock_error"] = t("评分失败：{e}，可以再点一次「结束并评分」", e=e)
         return
     ss.pop("mock_error", None)
     m["result"] = res
@@ -90,35 +91,36 @@ def finish() -> None:
 def render_result(res: dict) -> None:
     total = res.get("total")
     with st.container(border=True):
-        st.markdown("##### 🏁 面试评分")
+        st.markdown(t("##### 🏁 面试评分"))
         c1, c2, _ = st.columns([1, 1, 2])
-        c1.metric("加权总分", "—" if total is None else f"{total:g}", help="有分数的维度按权重加权，换算成百分制")
-        c2.metric("面试官结论", res.get("verdict") or "—")
+        c1.metric(t("加权总分"), "—" if total is None else f"{total:g}", help=t("有分数的维度按权重加权，换算成百分制"))
+        c2.metric(t("面试官结论"), res.get("verdict") or "—")
         st.markdown(res.get("summary") or "")
         dims = res.get("dimensions") or []
         if dims:
-            df = pd.DataFrame([{"维度": d["name"], "权重": d.get("weight") or 0,
-                                "得分": d["score"], "理由": d["reason"]} for d in dims])
+            c_dim, c_w, c_s, c_r = t("维度"), t("权重"), t("得分"), t("理由")
+            df = pd.DataFrame([{c_dim: t(d["name"]), c_w: d.get("weight") or 0,
+                                c_s: d["score"], c_r: d["reason"]} for d in dims])
             st.dataframe(df, hide_index=True, width="stretch", column_config={
-                "权重": st.column_config.NumberColumn(format="%g", width="small"),
-                "得分": st.column_config.ProgressColumn(min_value=0, max_value=10, format="%.1f", width="medium"),
-                "理由": st.column_config.TextColumn(width="large")})
+                c_w: st.column_config.NumberColumn(format="%g", width="small"),
+                c_s: st.column_config.ProgressColumn(min_value=0, max_value=10, format="%.1f", width="medium"),
+                c_r: st.column_config.TextColumn(width="large")})
     a, b = st.columns(2, gap="medium")
     with a.container(border=True):
-        st.markdown("##### 👍 答得好的地方")
-        st.markdown("\n".join(f"- {x}" for x in res.get("strengths") or []) or "（无）")
+        st.markdown(t("##### 👍 答得好的地方"))
+        st.markdown("\n".join(f"- {x}" for x in res.get("strengths") or []) or t("（无）"))
     with b.container(border=True):
-        st.markdown("##### ⚠️ 问题")
-        st.markdown("\n".join(f"- {x}" for x in res.get("issues") or []) or "（无）")
+        st.markdown(t("##### ⚠️ 问题"))
+        st.markdown("\n".join(f"- {x}" for x in res.get("issues") or []) or t("（无）"))
     with st.container(border=True):
-        st.markdown("##### ✍️ 回答示范（可以直接改着用）")
+        st.markdown(t("##### ✍️ 回答示范（可以直接改着用）"))
         for r in res.get("rewrites") or []:
             with st.expander(f"**{r.get('question', '')}**", expanded=True):
-                st.markdown(f":gray[你原来的回答：{r.get('original', '')}]")
+                st.markdown(":gray[" + t("你原来的回答：{v}", v=r.get("original", "")) + "]")
                 st.markdown(r.get("better", ""))
-                st.caption(f"为什么更好：{r.get('why', '')}")
+                st.caption(t("为什么更好：{v}", v=r.get("why", "")))
         if res.get("next_steps"):
-            st.markdown("###### 接下来准备")
+            st.markdown(t("###### 接下来准备"))
             st.markdown("\n".join(f"- {x}" for x in res["next_steps"]))
 
 
@@ -126,7 +128,7 @@ def render_chat(messages: list[dict]) -> None:
     for msg in messages:
         avatar = "🧑‍💼" if msg["role"] == "assistant" else "🙋"
         with st.chat_message(msg["role"], avatar=avatar):
-            st.markdown(interview.strip_end(msg["content"]))
+            st.markdown(interview.display(msg["content"]) if msg["role"] == "assistant" else msg["content"])
 
 
 def current_step(messages: list[dict]) -> str:
@@ -137,7 +139,7 @@ def current_step(messages: list[dict]) -> str:
 
 
 def app_label(r) -> str:
-    return f"#{r['id']} {r['company']} · {r['position']}（{r['status']}）"
+    return f"#{r['id']} {r['company']} · {r['position']}" + t("（{s}）", s=t(r["status"]))
 
 
 def applications() -> pd.DataFrame:
@@ -160,7 +162,7 @@ def _read_jd(files) -> None:
     try:
         info = interview.read_jd_upload([(f.name, f.getvalue()) for f in files])
     except Exception as e:  # noqa: BLE001
-        ss["mi_up_err"] = f"识别失败：{e}"
+        ss["mi_up_err"] = t("识别失败：{e}", e=e)
         return
     ss.pop("mi_up_err", None)
     ss.update(mi_up_company=info["company"], mi_up_position=info["position"], mi_up_jd=info["jd_text"])
@@ -179,38 +181,38 @@ def app_select(label: str, key: str) -> int | None:
     opts = {"不关联": None, **{app_label(r): int(r["id"]) for r in apps.to_dict("records")}}
     if ss.get(key) not in opts:
         ss[key] = "不关联"
-    return opts[st.selectbox(label, list(opts), key=key)]
+    return opts[st.selectbox(label, list(opts), key=key, format_func=t)]
 
 
 def setup_jd() -> tuple[str, str, str, int | None]:
     """上传 JD → (JD, 公司, 岗位, app_id)"""
-    ui.capability_note("vision", "当前模型不能看图，不收截图：请传 PDF / Word / 文本")
-    files = st.file_uploader("上传投递公司的 JD（截图可多张，或 PDF / Word / 文本）", accept_multiple_files=True,
+    ui.capability_note("vision", t("当前模型不能看图，不收截图：请传 PDF / Word / 文本"))
+    files = st.file_uploader(t("上传投递公司的 JD（截图可多张，或 PDF / Word / 文本）"), accept_multiple_files=True,
                              type=ui.jd_upload_types(), key="jd_files")
-    if st.button("🔍 识别 JD", disabled=not files):
-        with st.spinner("正在识别 JD…（截图要多等一会儿）"):
+    if st.button(t("🔍 识别 JD"), disabled=not files):
+        with st.spinner(t("正在识别 JD…（截图要多等一会儿）")):
             _read_jd(files)
     if ss.get("mi_up_err"):
         st.error(ss["mi_up_err"])
     c1, c2 = st.columns(2)
-    company = c1.text_input("公司", key=_seed("mi_up_company", ""), placeholder="识别后自动填，可以改")
-    position = c2.text_input("岗位", key=_seed("mi_up_position", ""), placeholder="识别后自动填，可以改")
-    jd = st.text_area("JD 原文（识别结果，可以改错字）", height=180, key=_seed("mi_up_jd", ""))
-    app_id = app_select("关联到投递记录（可选，方便在面试记录里复盘）", "mi_up_app")
+    company = c1.text_input(t("公司"), key=_seed("mi_up_company", ""), placeholder=t("识别后自动填，可以改"))
+    position = c2.text_input(t("岗位"), key=_seed("mi_up_position", ""), placeholder=t("识别后自动填，可以改"))
+    jd = st.text_area(t("JD 原文（识别结果，可以改错字）"), height=180, key=_seed("mi_up_jd", ""))
+    app_id = app_select(t("关联到投递记录（可选，方便在面试记录里复盘）"), "mi_up_app")
     return jd.strip(), company.strip(), position.strip(), app_id
 
 
 def setup_resume() -> str:
-    f = st.file_uploader("上传简历（PDF / Word / Markdown / 文本）", type=["pdf", "docx", "md", "txt"],
+    f = st.file_uploader(t("上传简历（PDF / Word / Markdown / 文本）"), type=["pdf", "docx", "md", "txt"],
                          key="resume_file")
     if not f:
         return ""
     try:
         text = interview.file_text(f.name, f.getvalue())
     except Exception as e:  # noqa: BLE001
-        st.error(f"读不了这个文件：{e}")
+        st.error(t("读不了这个文件：{e}", e=e))
         return ""
     if not text:
-        st.warning("没从文件里读到文字（可能是扫描版 PDF），请换成 Word 版再上传。")
-    return st.text_area("简历内容（从文件里读出来的，可以改）", height=200,
+        st.warning(t("没从文件里读到文字（可能是扫描版 PDF），请换成 Word 版再上传。"))
+    return st.text_area(t("简历内容（从文件里读出来的，可以改）"), height=200,
                         key=_seed(f"mi_res_up_{f.file_id}", text)).strip()

@@ -17,6 +17,7 @@ import sqlite3
 from datetime import datetime, timedelta
 
 from . import paths
+from .i18n import t
 
 MAX_FAILS, LOCK_MINUTES = 5, 10
 USERNAME_RE = re.compile(r"[A-Za-z0-9_.\-]{3,32}")
@@ -61,22 +62,22 @@ def needs_invite() -> bool:
 def register(username: str, password: str, invite: str = "") -> dict:
     username = (username or "").strip()
     if not USERNAME_RE.fullmatch(username):
-        raise AuthError("用户名要 3~32 位，只能用字母、数字和 _ . -")
+        raise AuthError(t("用户名要 3~32 位，只能用字母、数字和 _ . -"))
     if len(password or "") < 8:
-        raise AuthError("密码至少 8 位")
+        raise AuthError(t("密码至少 8 位"))
     if not can_signup():
-        raise AuthError("暂不开放注册")
+        raise AuthError(t("暂不开放注册"))
     if needs_invite():
         code = os.getenv("JOB_AGENT_INVITE_CODE", "").strip()
         if not code or not hmac.compare_digest(invite.strip(), code):
-            raise AuthError("邀请码不对")
+            raise AuthError(t("邀请码不对"))
     uid, salt = secrets.token_hex(8), secrets.token_hex(16)
     try:
         with _conn() as c:
             c.execute("INSERT INTO users (id, username, pw_hash, salt, created_at) VALUES (?, ?, ?, ?, ?)",
                       (uid, username, _hash(password, salt), salt, datetime.now().isoformat(timespec="seconds")))
     except sqlite3.IntegrityError:
-        raise AuthError("这个用户名已经有人用了") from None
+        raise AuthError(t("这个用户名已经有人用了")) from None
     return {"id": uid, "username": username}
 
 
@@ -85,16 +86,16 @@ def login(username: str, password: str) -> dict:
         r = c.execute("SELECT * FROM users WHERE username = ?", ((username or "").strip(),)).fetchone()
         if not r:
             _hash(password or "x", secrets.token_hex(16))  # 用户名不存在也算一遍哈希：响应时间一样，猜不出哪些用户名存在
-            raise AuthError("用户名或密码不对")
+            raise AuthError(t("用户名或密码不对"))
         if r["locked_until"] and r["locked_until"] > datetime.now().isoformat():
-            raise AuthError(f"输错太多次，{LOCK_MINUTES} 分钟后再试")
+            raise AuthError(t("输错太多次，{n} 分钟后再试", n=LOCK_MINUTES))
         if not hmac.compare_digest(_hash(password or "", r["salt"]), r["pw_hash"]):
             fails = r["fails"] + 1
             lock = (datetime.now() + timedelta(minutes=LOCK_MINUTES)).isoformat() if fails >= MAX_FAILS else ""
             c.execute("UPDATE users SET fails = ?, locked_until = ? WHERE id = ?",
                       (0 if lock else fails, lock, r["id"]))
             c.commit()  # 下面抛异常会让 with 回滚：先提交，不然输错次数记不下来
-            raise AuthError("用户名或密码不对" + (f"，已锁定 {LOCK_MINUTES} 分钟" if lock else ""))
+            raise AuthError(t("用户名或密码不对") + (t("，已锁定 {n} 分钟", n=LOCK_MINUTES) if lock else ""))
         c.execute("UPDATE users SET fails = 0, locked_until = '', last_login = ? WHERE id = ?",
                   (datetime.now().isoformat(timespec="seconds"), r["id"]))
         return {"id": r["id"], "username": r["username"]}
@@ -102,11 +103,11 @@ def login(username: str, password: str) -> dict:
 
 def change_password(uid: str, old: str, new: str) -> None:
     if len(new or "") < 8:
-        raise AuthError("新密码至少 8 位")
+        raise AuthError(t("新密码至少 8 位"))
     with _conn() as c:
         r = c.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
         if not r or not hmac.compare_digest(_hash(old or "", r["salt"]), r["pw_hash"]):
-            raise AuthError("原密码不对")
+            raise AuthError(t("原密码不对"))
         salt = secrets.token_hex(16)
         c.execute("UPDATE users SET pw_hash = ?, salt = ? WHERE id = ?", (_hash(new, salt), salt, uid))
 
@@ -124,6 +125,6 @@ def delete_account(uid: str, password: str) -> None:
     with _conn() as c:
         r = c.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
         if not r or not hmac.compare_digest(_hash(password or "", r["salt"]), r["pw_hash"]):
-            raise AuthError("密码不对")
+            raise AuthError(t("密码不对"))
         delete_data(uid)
         c.execute("DELETE FROM users WHERE id = ?", (uid,))

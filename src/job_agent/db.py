@@ -180,6 +180,10 @@ CREATE TABLE IF NOT EXISTS llm_usage (  -- 每次调用大模型的用量（usag
   error TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_llm_usage_ts ON llm_usage(ts);
+CREATE TABLE IF NOT EXISTS prefs (      -- 界面偏好：键值对，如 ui_lang（界面语言）
+  key TEXT PRIMARY KEY,
+  value TEXT DEFAULT ''
+);
 """
 
 # 旧库里没有的列：(表, 列, 类型)
@@ -372,8 +376,9 @@ JOB_TYPES = ["全职", "兼职", "实习"]
 
 def work_title(w: dict) -> str:
     """简历上显示的职位：兼职 / 实习在后面标出来，全职不标"""
+    from .i18n import t as tr
     t, k = (w.get("title") or "").strip(), (w.get("job_type") or "全职").strip()
-    return f"{t}（{k}）" if t and k and k != "全职" else (t or (k if k != "全职" else ""))
+    return t + tr("（{s}）", s=tr(k)) if t and k and k != "全职" else (t or (tr(k) if k != "全职" else ""))
 
 
 def get_profile() -> dict[str, str]:
@@ -387,6 +392,18 @@ def save_profile(data: dict) -> None:
     with connect() as conn:
         conn.executemany("INSERT INTO profile (key, value) VALUES (?, ?)"
                          " ON CONFLICT(key) DO UPDATE SET value = excluded.value", rows)
+
+
+def get_pref(key: str) -> str:
+    with connect() as conn:
+        row = conn.execute("SELECT value FROM prefs WHERE key = ?", (key,)).fetchone()
+    return row[0] if row else ""
+
+
+def set_pref(key: str, value: str) -> None:
+    with connect() as conn:
+        conn.execute("INSERT INTO prefs (key, value) VALUES (?, ?)"
+                     " ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
 
 
 def _list(table: str) -> list[dict]:

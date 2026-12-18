@@ -1,6 +1,6 @@
 # 求职 Agent
 
-本地运行的求职助手，管理投递、生成简历、练习面试。界面和回复都用简体中文。
+本地运行的求职助手，管理投递、生成简历、练习面试。界面中英双语（默认简体中文，侧边栏底部切 English），切到英文后模型也用英文回复。
 
 ## 目标方向
 
@@ -31,6 +31,8 @@ views/mock_interview.py / mock_history.py / recordings.py  「面试」分组：
 views/settings.py     模型设置 / 测试连接
 views/feedback.py     意见反馈：生成预填的 GitHub Issue 链接（标题 / 正文 / 可选运行环境，不含 Key），网址超长时截断并让用户粘贴全文；应用不发送数据
 src/job_agent/ui.py   页面共用：ui.setup()（注入样式）、page_header()、load()（全部数据）、timeline()、norm() 等
+src/job_agent/i18n.py 界面语言：t()、lang() / set_lang()（存在 prefs 表的 ui_lang）、output_rule()（英文界面给模型的输出语言要求）、missing()（查缺的翻译）
+src/job_agent/locales/en.json  英文翻译：键是代码里的中文原文
 .streamlit/config.toml 主题（浅色/深色两套、主色、字体、圆角）
 assets/logo.svg       侧边栏 logo
 src/job_agent/db.py   SQLite 存储（data/jobs.db），表 applications、interviews；环境变量 JOB_AGENT_DB 可指向测试库
@@ -46,6 +48,10 @@ data/                 数据库（不进 git）
 
 ## 约定
 
+- 界面文字都包 `t("中文原文")`（`from job_agent.i18n import t`），带变量的写 `t("共 {n} 条", n=...)`，不要用 f-string 拼进 t()；新加的文字同时在 `src/job_agent/locales/en.json` 加英文，然后跑 `$env:PYTHONPATH="src"; uv run python -m job_agent.i18n` 确认「0 missing」。查不到翻译会显示中文原文。
+- 数据库里存的值（状态、面试环节、结果、形式、工作类型、录音环节等）一律存中文，只在显示时 `t()`：selectbox / radio / segmented_control 用 `format_func=t`；data_editor 的下拉列先把值换成 `t(v)`，保存前用反向字典换回中文。
+- 模型按固定中文词返回、代码要解析的（背景 / 方案 / 价值、有依据 / 有夸大 / 没依据、有支撑 / 部分支撑 / 缺少、【环节 N/M · …】、【面试结束】）在 prompt 里保持中文；`llm.chat()` 在英文界面会自动加 `i18n.output_rule()`，让模型给人看的内容用英文、固定词照原样。解析时也认英文说法（`grounding.parse_verdict()`、`jd_match.parse_status()`），占位符认「[待补充：…]」和「[TBD: …]」。
+- 函数里别用 `t` 当变量名（循环变量、参数），会盖住翻译函数。
 - 所有大模型调用都走 `llm.chat()`，不要在页面里直接创建 OpenAI client；三家都是 OpenAI 兼容接口。
 - 让模型返回结构化结果时，用 prompt 要求输出 JSON，再用 `llm.parse_json()` 解析（会去掉 ```json 代码块和 `<think>` 思考内容）。
 - `views/` 里的页面文件不是包，靠 `app.py` 把 `src/` 加进 `sys.path` 来 `from job_agent import ...`。

@@ -56,7 +56,7 @@ def data_dir() -> Path:
         return BASE
     uid = current_user()
     if not re.fullmatch(r"[0-9a-f]{16}", uid or ""):
-        raise NotLoggedIn("没有登录，不能读写数据")
+        raise NotLoggedIn("没有登录，不能读写数据 (not signed in)")
     return BASE / "users" / uid
 
 

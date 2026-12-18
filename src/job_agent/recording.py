@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 from . import db, interview, llm
+from .i18n import t
 
 AUDIO_TYPES = ["mp3", "m4a", "wav", "aac", "amr", "flac", "ogg", "opus", "wma", "mp4", "webm"]
 TEXT_TYPES = ["txt", "md", "srt", "docx"]
@@ -22,7 +23,7 @@ def has_ffmpeg() -> bool:
 def split_audio(name: str, data: bytes, seconds: int = SEGMENT_SECONDS) -> list[bytes]:
     """转成 16k 单声道 mp3 并按时长切段（每段约 1 MB）"""
     if not has_ffmpeg():
-        raise RuntimeError("没找到 ffmpeg：请先安装（winget install Gyan.FFmpeg），或直接上传转写好的文字稿")
+        raise RuntimeError(t("没找到 ffmpeg：请先安装（winget install Gyan.FFmpeg），或直接上传转写好的文字稿"))
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / ("input." + name.rsplit(".", 1)[-1].lower())
         src.write_bytes(data)
@@ -30,7 +31,7 @@ def split_audio(name: str, data: bytes, seconds: int = SEGMENT_SECONDS) -> list[
                "-f", "segment", "-segment_time", str(seconds), str(Path(tmp) / "part_%03d.mp3")]
         res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="ignore")
         if res.returncode != 0:
-            raise RuntimeError(f"音频转换失败：{res.stderr.strip()[:300]}")
+            raise RuntimeError(t("音频转换失败：{e}", e=res.stderr.strip()[:300]))
         return [p.read_bytes() for p in sorted(Path(tmp).glob("part_*.mp3"))]
 
 

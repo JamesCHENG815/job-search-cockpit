@@ -16,6 +16,7 @@ from pathlib import Path
 import pandas as pd
 
 from . import db, paths
+from .i18n import t
 
 def prices_path() -> Path:
     """单价和预算（每个用户自己的）；本机测试时 JOB_AGENT_PRICES 可指向临时文件"""
@@ -33,9 +34,15 @@ DEFAULT_CONFIG = {"prices": DEFAULT_PRICES, "budget_month": 50.0}
 
 # 功能模块（task 里「·」前面的部分）的图表颜色：中间色调，浅色 / 深色主题都看得清
 GROUP_COLORS = {"投递管理": "#4F46E5", "生成项目描述": "#F59E0B", "JD 匹配": "#10B981",
-                "模拟面试": "#EC4899", "录音复盘": "#0EA5E9", "模型设置": "#8B5CF6", "其他": "#94A3B8"}
+                "模拟面试": "#EC4899", "录音复盘": "#0EA5E9", "求职助手": "#14B8A6", "模型设置": "#8B5CF6",
+                "其他": "#94A3B8"}
 
 KIND_LABELS = {"chat": "对话", "vision": "看图", "asr": "录音转写", "embed": "向量"}
+
+
+def task_label(task: str) -> str:
+    """「模块·用途」按当前界面语言显示（数据库里存的是中文）"""
+    return "·".join(t(p) for p in str(task or "").split("·"))
 
 
 def record(task: str, kind: str, provider: str, model: str, usage=None, *, ok: bool = True,
