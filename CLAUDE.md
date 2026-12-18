@@ -29,6 +29,7 @@ views/applications.py 投递管理：投递列表（筛选/编辑/导出）、�
 views/interviews.py   面试日程：未来 7 天时间线、记一场面试、全部面试安排
 views/mock_interview.py / mock_history.py / recordings.py  「面试」分组：AI 模拟面试 / 面试记录 / 面试录音复盘
 views/settings.py     模型设置 / 测试连接
+views/feedback.py     意见反馈：生成预填的 GitHub Issue 链接（标题 / 正文 / 可选运行环境，不含 Key），网址超长时截断并让用户粘贴全文；应用不发送数据
 src/job_agent/ui.py   页面共用：ui.setup()（注入样式）、page_header()、load()（全部数据）、timeline()、norm() 等
 .streamlit/config.toml 主题（浅色/深色两套、主色、字体、圆角）
 assets/logo.svg       侧边栏 logo

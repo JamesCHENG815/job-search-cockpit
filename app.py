@@ -46,6 +46,7 @@ pages = {
     "设置": [
         st.Page("views/settings.py", title="模型设置", icon=":material/tune:"),
         st.Page("views/usage.py", title="额度监控", icon=":material/monitoring:"),
+        st.Page("views/feedback.py", title="意见反馈", icon=":material/feedback:"),
         *([st.Page("views/account.py", title="账号与数据", icon=":material/account_circle:")] if paths.MULTIUSER else []),
     ],
 }
