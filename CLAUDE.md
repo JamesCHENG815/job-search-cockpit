@@ -114,5 +114,5 @@ data/                 数据库（不进 git）
 
 ## 当前状态 / 注意
 
-- GitHub：https://github.com/JamesCHENG815/brillant_future_startfrom_job （main 分支）
+- GitHub：https://github.com/JamesCHENG815/job-search-cockpit （main 分支）
 - 国内网络直连 GitHub 不稳定，push 前可能要给 git 配代理（`git config --global http.proxy http://127.0.0.1:<端口>`）。

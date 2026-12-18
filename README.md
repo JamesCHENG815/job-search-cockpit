@@ -21,7 +21,7 @@
 - 不会用 git：打开本仓库的 GitHub 页面，点绿色的 **Code → Download ZIP**，解压到一个路径里**没有空格**的文件夹，比如 `D:\job-agent`。
 - 会用 git：
   ```powershell
-  git clone https://github.com/JamesCHENG815/Brillant_Future_StartFrom_Job.git job-agent
+  git clone https://github.com/JamesCHENG815/job-search-cockpit.git job-agent
   ```
 
 ### 2. 启动
