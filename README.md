@@ -116,3 +116,16 @@ src/job_agent/interview_ui.py  「面试」分组页面共用的界面逻辑
 data/               数据库文件、本地配置、本地面试逻辑（不进 git）
 resumes/            简历文件（不进 git）
 ```
+
+## 支持一下
+
+求职驾驶舱免费开源，个人使用不收费。如果它帮你省了时间、多约到了面试，欢迎请我喝杯咖啡 ☕，金额随意，也是我继续更新的动力。
+
+<table>
+  <tr>
+    <td align="center"><img src="assets/donate/wechat.jpg" width="200" alt="微信收款码"><br>微信</td>
+    <td align="center"><img src="assets/donate/alipay.jpg" width="200" alt="支付宝收款码"><br>支付宝</td>
+  </tr>
+</table>
+
+不方便打赏的话，给仓库点个 ⭐ Star、把它推荐给正在找工作的朋友，同样是很大的支持。
