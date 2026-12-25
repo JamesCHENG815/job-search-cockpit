@@ -372,9 +372,16 @@ def evaluate(persona: dict, messages: list[dict], jd: str = "", thinking: bool =
     prompt = EVAL_PROMPT.format(company=persona.get("company", ""), interviewer=persona.get("interviewer", ""),
                                 focus=persona.get("focus", ""), dims=dims, jd=(jd or "（无）")[:4000],
                                 transcript=transcript(messages)[:24000])
-    data = llm.parse_json(llm.chat([{"role": "user", "content": prompt}], temperature=0.2, thinking=thinking,
-                                   task="模拟面试·评分"))
-    data["dimensions"] = score_dims(data.get("dimensions") or [], scoring)
+    def validate(data: dict) -> None:
+        for key in ("dimensions", "strengths", "issues", "rewrites", "next_steps"):
+            llm.require_list(data, key)
+        for i, row in enumerate(data["dimensions"]):
+            if not isinstance(row, dict):
+                raise ValueError(f"dimensions[{i}] 必须是对象")
+
+    data = llm.chat_json([{"role": "user", "content": prompt}], temperature=0.2, thinking=thinking,
+                         task="模拟面试·评分", validator=validate)
+    data["dimensions"] = score_dims(data["dimensions"], scoring)
     data["total"] = weighted_total(data["dimensions"])
     return data
 

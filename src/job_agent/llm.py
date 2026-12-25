@@ -352,10 +352,47 @@ def embed(texts: list[str]) -> list[list[float]]:
 
 def parse_json(text: str) -> dict:
     text = re.sub(r"```(?:json)?", "", text)
-    m = re.search(r"\{.*\}", text, flags=re.S)
-    if not m:
+    starts = [i for i in (text.find("{"), text.find("[")) if i >= 0]
+    if not starts:
         raise ValueError(t("模型没有返回 JSON：{text}", text=text[:200]))
-    return json.loads(m.group(0))
+    start = min(starts)
+    try:
+        data, _ = json.JSONDecoder().raw_decode(text[start:])
+    except json.JSONDecodeError as e:
+        raise ValueError(t("模型返回的 JSON 格式不正确：{error}", error=str(e)[:160])) from e
+    if not isinstance(data, dict):
+        raise ValueError(t("模型返回的 JSON 顶层必须是对象"))
+    return data
+
+
+def require_list(data: dict, key: str) -> list:
+    """确保模型 JSON 中的指定字段是数组，避免把字符串当成条目逐字迭代。"""
+    value = data.get(key)
+    if not isinstance(value, list):
+        raise ValueError(t("模型返回格式不正确：{key} 必须是数组", key=key))
+    return value
+
+
+def chat_json(messages: list[dict], temperature: float = 0.3, *, vision: bool = False,
+              thinking: bool = True, model: str | None = None, task: str = "",
+              validator=None) -> dict:
+    """调用模型并解析 JSON；格式或 validator 检查失败时要求模型修正一次。"""
+    request = list(messages)
+    last_error = None
+    for attempt in range(2):
+        response = chat(request, temperature, vision=vision, thinking=thinking, model=model, task=task)
+        try:
+            data = parse_json(response)
+            if validator is not None:
+                validator(data)
+            return data
+        except (ValueError, TypeError) as e:
+            last_error = e
+            if attempt == 0:
+                request = [*messages, {"role": "assistant", "content": response},
+                           {"role": "user", "content": ("上一个回复不是符合要求的 JSON 对象。请修正并只返回 JSON 对象，"
+                                                               f"不要解释。校验错误：{str(e)[:240]}")}]
+    raise ValueError(t("模型连续两次未返回有效 JSON：{error}", error=str(last_error)[:200])) from last_error
 
 
 JD_PROMPT = """从下面的招聘 JD 里提取信息，只输出一个 JSON，不要其他文字：
@@ -366,9 +403,8 @@ JD：
 
 
 def extract_jd(jd_text: str, task: str = "投递管理·识别 JD 文字") -> dict:
-    out = chat([{"role": "user", "content": JD_PROMPT.format(jd=jd_text[:6000])}], temperature=0, thinking=False,
-               task=task)
-    data = parse_json(out)
+    data = chat_json([{"role": "user", "content": JD_PROMPT.format(jd=jd_text[:6000])}], temperature=0,
+                     thinking=False, task=task)
     return {k: str(data.get(k, "") or "") for k in ("company", "position", "city", "summary")}
 
 
@@ -384,8 +420,8 @@ def extract_jd_images(images: list[tuple[bytes, str]], task: str = "投递管理
     content = [{"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(b).decode()}"}}
                for b, mime in images]
     content.append({"type": "text", "text": JD_IMAGE_PROMPT})
-    out = chat([{"role": "user", "content": content}], temperature=0, vision=True, thinking=False, task=task)
-    data = parse_json(out)
+    data = chat_json([{"role": "user", "content": content}], temperature=0, vision=True, thinking=False,
+                     task=task)
     return {k: str(data.get(k, "") or "") for k in ("company", "position", "city", "summary", "jd_text")}
 
 

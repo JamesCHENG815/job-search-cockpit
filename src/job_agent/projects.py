@@ -661,11 +661,18 @@ def _part_bullet(b) -> tuple[str, list[str]]:
 
 
 def generate(prompt: str, thinking: bool = False) -> dict:
-    out = llm.chat([{"role": "user", "content": prompt}], temperature=0.4, thinking=thinking,
-                   task="生成项目描述·生成")
-    data = llm.parse_json(out)
+    def validate(data: dict) -> None:
+        for key in ("projects", "strengths", "skills", "questions", "jd_match"):
+            llm.require_list(data, key)
+        for i, project in enumerate(data["projects"]):
+            if not isinstance(project, dict):
+                raise ValueError(f"projects[{i}] 必须是对象")
+            llm.require_list(project, "bullets")
+
+    data = llm.chat_json([{"role": "user", "content": prompt}], temperature=0.4, thinking=thinking,
+                         task="生成项目描述·生成", validator=validate)
     projects = []
-    for p in data.get("projects") or []:
+    for p in data["projects"]:
         if isinstance(p, dict):
             bs = [_part_bullet(b) for b in p.get("bullets") or []]
             projects.append({k: str(p.get(k, "") or "") for k in ("name", "company", "period", "role")}

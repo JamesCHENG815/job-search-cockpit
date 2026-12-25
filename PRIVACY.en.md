@@ -1,7 +1,7 @@
 **What this app collects and stores**
 
 - What you enter or upload: applications, JDs, resumes and personal details, project files, interview recordings and transcripts, mock interview conversations.
-- Your model provider settings. API keys are stored encrypted; the page only shows the first and last few characters.
+- Your model provider settings. The page only shows the first and last few characters of an API key. **In local single-user mode**, the key is stored unencrypted in the project-root `.env` file; protect that file and never share or commit it. **In multi-user deployments**, each user's key is encrypted with the deployer's `JOB_AGENT_SECRET`.
 - Account details: username, password hash (the plain password is never stored), sign-up and sign-in times.
 
 **Where it is stored and who can see it**

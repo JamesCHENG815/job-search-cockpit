@@ -334,10 +334,10 @@ def verify(result: dict, materials: list[dict], notes: str, thinking: bool = Fal
     todo = [c for c in cs if checks[c["key"]]["status"] != BAD and not only_placeholder(c["text"])]
     if todo:
         listing = "\n".join(f"{c['key']}（{c['kind']}，标的来源：{'、'.join(c['src'])}）：{c['text']}" for c in todo)
-        out = llm.chat([{"role": "user", "content": VERIFY_PROMPT.format(
+        data = llm.chat_json([{"role": "user", "content": VERIFY_PROMPT.format(
             notes=notes.strip() or "（没写）", materials=materials_text(materials), claims=listing)}],
-            temperature=0, thinking=thinking, task="生成项目描述·逐条核对")
-        data = llm.parse_json(out).get("checks") or []
+            temperature=0, thinking=thinking, task="生成项目描述·逐条核对",
+            validator=lambda obj: llm.require_list(obj, "checks"))["checks"]
         rank = {OK: 0, WEAK: 1, BAD: 2}
         for v in data if isinstance(data, list) else []:
             if not isinstance(v, dict) or v.get("key") not in checks:

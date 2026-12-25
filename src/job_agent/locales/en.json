@@ -1017,5 +1017,9 @@
  "经历与成果": "Experience & results",
  "解决问题思路": "Problem solving",
  "沟通与协作": "Communication & collaboration",
- "动机与匹配度": "Motivation & fit"
+ "动机与匹配度": "Motivation & fit",
+ "模型返回的 JSON 格式不正确：{error}": "The model returned invalid JSON: {error}",
+ "模型返回的 JSON 顶层必须是对象": "The top level of the model's JSON response must be an object",
+ "模型返回格式不正确：{key} 必须是数组": "The model response has an invalid shape: {key} must be an array",
+ "模型连续两次未返回有效 JSON：{error}": "The model did not return valid JSON after two attempts: {error}"
 }

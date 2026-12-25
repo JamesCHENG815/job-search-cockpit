@@ -52,6 +52,8 @@ Open **Settings → Model settings** in the sidebar, pick a provider, enter your
 - **Ollama**: runs entirely on your computer for free; install Ollama and a model first, and you need a reasonably powerful machine.
 - **Other (OpenAI-compatible)**: enter the endpoint and model names yourself, then test each capability.
 
+In local single-user mode, the API key is stored in the project-root `.env` file **without encryption**. Do not share or commit that file. Multi-user deployments encrypt each user's key with the deployer's `JOB_AGENT_SECRET`.
+
 The key is stored in the `.env` file in the project folder — don't share that file. Application tracking, the interview schedule and the overview work without a model. **Usage & cost** shows how much each feature has cost.
 
 ### 4. Optional: ffmpeg for transcribing recordings

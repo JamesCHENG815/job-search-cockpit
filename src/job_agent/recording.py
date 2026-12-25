@@ -102,9 +102,16 @@ def analyze(transcript: str, company: str = "", position: str = "", stage: str =
     prompt = ANALYZE_PROMPT.format(company=company or "（未填）", position=position or "（未填）",
                                    stage=stage or "面试", jd=(jd or "（无）")[:4000], dims=dims,
                                    transcript=transcript[:30000])
-    data = llm.parse_json(llm.chat([{"role": "user", "content": prompt}], temperature=0.2, thinking=True,
-                                   task="录音复盘·分析"))
-    data["dimensions"] = interview.score_dims(data.get("dimensions") or [], scoring)
+    def validate(data: dict) -> None:
+        for key in ("dimensions", "qa", "strengths", "issues", "rewrites", "next_steps"):
+            llm.require_list(data, key)
+        for i, row in enumerate(data["dimensions"]):
+            if not isinstance(row, dict):
+                raise ValueError(f"dimensions[{i}] 必须是对象")
+
+    data = llm.chat_json([{"role": "user", "content": prompt}], temperature=0.2, thinking=True,
+                         task="录音复盘·分析", validator=validate)
+    data["dimensions"] = interview.score_dims(data["dimensions"], scoring)
     data["total"] = interview.weighted_total(data["dimensions"])
     logic = data.get("logic") or ""
     if isinstance(logic, list):  # 模型有时把「5-10 条」返回成列表

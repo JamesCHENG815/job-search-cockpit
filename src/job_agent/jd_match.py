@@ -43,10 +43,11 @@ JD：
 
 
 def extract_requirements(jd: str) -> list[dict]:
-    out = llm.chat([{"role": "user", "content": REQ_PROMPT.format(jd=jd.strip()[:6000])}], temperature=0,
-                   thinking=False, task="JD 匹配·拆要求")
+    data = llm.chat_json([{"role": "user", "content": REQ_PROMPT.format(jd=jd.strip()[:6000])}], temperature=0,
+                         thinking=False, task="JD 匹配·拆要求",
+                         validator=lambda obj: llm.require_list(obj, "requirements"))
     reqs = []
-    for x in llm.parse_json(out).get("requirements") or []:
+    for x in llm.require_list(data, "requirements"):
         if not isinstance(x, dict) or not str(x.get("text") or "").strip():
             continue
         kind = next((k for k in KINDS if k in str(x.get("kind", ""))), "技能")
@@ -270,9 +271,11 @@ def verify(reqs: list[dict], units: list[dict], cov: dict, thinking: bool = Fals
     for u in units:
         groups.setdefault(u["label"], []).append(u["text"])
     resume = "\n".join(f"### {g}\n" + "\n".join(f"- {x}" for x in ts) for g, ts in groups.items())
-    out = llm.chat([{"role": "user", "content": VERIFY_PROMPT.format(reqs=req_text, resume=resume[:12000])}],
-                   temperature=0, thinking=thinking, task="JD 匹配·AI 核对")
-    data = {str(c.get("id")): c for c in llm.parse_json(out).get("checks") or [] if isinstance(c, dict)}
+    checked = llm.chat_json([{"role": "user", "content": VERIFY_PROMPT.format(reqs=req_text, resume=resume[:12000])}],
+                            temperature=0, thinking=thinking, task="JD 匹配·AI 核对",
+                            validator=lambda obj: llm.require_list(obj, "checks"))
+    data = {str(c.get("id")): c for c in llm.require_list(checked, "checks")
+            if isinstance(c, dict)}
     rows = []
     for r in cov["rows"]:
         c = data.get(r["id"])
